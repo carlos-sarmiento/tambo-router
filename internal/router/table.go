@@ -1,0 +1,166 @@
+package router
+
+import (
+	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	LabelEnabled = "tambo.enabled"
+	LabelModel   = "tambo.model"
+	LabelPort    = "tambo.port"
+)
+
+type Container struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Labels map[string]string `json:"labels"`
+	State  string            `json:"state,omitempty"`
+}
+
+type Route struct {
+	Model     string   `json:"model"`
+	Container string   `json:"container"`
+	URL       *url.URL `json:"-"`
+	URLString string   `json:"url"`
+	Healthy   bool     `json:"healthy"`
+	Conflict  bool     `json:"conflict"`
+}
+
+type Conflict struct {
+	Model  string  `json:"model"`
+	Routes []Route `json:"routes"`
+}
+
+type Warning struct {
+	Container string `json:"container,omitempty"`
+	Message   string `json:"message"`
+}
+
+type Snapshot struct {
+	GeneratedAt time.Time           `json:"generated_at"`
+	Routes      map[string]Route    `json:"routes"`
+	Conflicts   map[string]Conflict `json:"conflicts"`
+	Warnings    []Warning           `json:"warnings,omitempty"`
+}
+
+type Store struct {
+	value atomic.Value // Snapshot
+}
+
+func NewStore() *Store {
+	s := &Store{}
+	s.Store(EmptySnapshot())
+	return s
+}
+
+func EmptySnapshot() Snapshot {
+	return Snapshot{GeneratedAt: time.Now().UTC(), Routes: map[string]Route{}, Conflicts: map[string]Conflict{}}
+}
+
+func (s *Store) Store(snapshot Snapshot) {
+	if snapshot.Routes == nil {
+		snapshot.Routes = map[string]Route{}
+	}
+	if snapshot.Conflicts == nil {
+		snapshot.Conflicts = map[string]Conflict{}
+	}
+	s.value.Store(snapshot)
+}
+
+func (s *Store) Snapshot() Snapshot {
+	if snapshot, ok := s.value.Load().(Snapshot); ok {
+		return snapshot
+	}
+	return EmptySnapshot()
+}
+
+func (s *Store) Lookup(model string) (Route, bool) {
+	snapshot := s.Snapshot()
+	if conflict, ok := snapshot.Conflicts[model]; ok {
+		return Route{Model: model, Conflict: true, Healthy: false, Container: conflictContainerSummary(conflict.Routes)}, true
+	}
+	route, ok := snapshot.Routes[model]
+	return route, ok
+}
+
+func (s *Store) Models() []Route {
+	snapshot := s.Snapshot()
+	models := make([]Route, 0, len(snapshot.Routes))
+	for _, route := range snapshot.Routes {
+		models = append(models, route)
+	}
+	sort.Slice(models, func(i, j int) bool { return models[i].Model < models[j].Model })
+	return models
+}
+
+func BuildSnapshot(containers []Container) Snapshot {
+	candidates := map[string][]Route{}
+	warnings := []Warning{}
+
+	for _, c := range containers {
+		labels := c.Labels
+		if labels == nil || labels[LabelEnabled] != "true" {
+			continue
+		}
+
+		name := normalizeContainerName(c.Name)
+		model := strings.TrimSpace(labels[LabelModel])
+		if model == "" {
+			warnings = append(warnings, Warning{Container: name, Message: "enabled container ignored: missing or empty tambo.model"})
+			continue
+		}
+
+		portValue := strings.TrimSpace(labels[LabelPort])
+		port, err := strconv.Atoi(portValue)
+		if err != nil || port < 1 || port > 65535 {
+			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid tambo.port %q", portValue)})
+			continue
+		}
+
+		upstream, err := url.Parse(fmt.Sprintf("http://%s:%d", name, port))
+		if err != nil || upstream.Host == "" {
+			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid upstream address: %v", err)})
+			continue
+		}
+		route := Route{Model: model, Container: name, URL: upstream, URLString: upstream.String(), Healthy: true}
+		candidates[model] = append(candidates[model], route)
+	}
+
+	routes := map[string]Route{}
+	conflicts := map[string]Conflict{}
+	for model, found := range candidates {
+		if len(found) == 1 {
+			routes[model] = found[0]
+			continue
+		}
+		for i := range found {
+			found[i].Conflict = true
+			found[i].Healthy = false
+		}
+		conflicts[model] = Conflict{Model: model, Routes: found}
+		warnings = append(warnings, Warning{Message: fmt.Sprintf("duplicate model registration for %q across %d containers", model, len(found))})
+	}
+
+	return Snapshot{GeneratedAt: time.Now().UTC(), Routes: routes, Conflicts: conflicts, Warnings: warnings}
+}
+
+func normalizeContainerName(name string) string {
+	name = strings.TrimSpace(name)
+	name = strings.TrimPrefix(name, "/")
+	return name
+}
+
+func conflictContainerSummary(routes []Route) string {
+	containers := make([]string, 0, len(routes))
+	for _, route := range routes {
+		containers = append(containers, route.Container)
+	}
+	sort.Strings(containers)
+	return strings.Join(containers, ",")
+}

@@ -1,0 +1,77 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+)
+
+// Config contains operational settings. Model routes are discovered from Docker labels, not config files.
+type Config struct {
+	Listen          string
+	DockerSocket    string
+	BearerToken     string
+	Retries         int
+	RetryBackoff    time.Duration
+	UpstreamTimeout time.Duration
+	ResyncInterval  time.Duration
+}
+
+func FromEnv() (Config, error) {
+	cfg := Config{
+		Listen:          getEnv("TAMBO_LISTEN", ":8080"),
+		DockerSocket:    getEnv("TAMBO_DOCKER_SOCKET", "/var/run/docker.sock"),
+		BearerToken:     os.Getenv("TAMBO_BEARER_TOKEN"),
+		Retries:         1,
+		RetryBackoff:    150 * time.Millisecond,
+		UpstreamTimeout: 600 * time.Second,
+		ResyncInterval:  30 * time.Second,
+	}
+
+	var err error
+	if cfg.Retries, err = getInt("TAMBO_RETRIES", cfg.Retries, 0, 10); err != nil {
+		return Config{}, err
+	}
+	backoffMS, err := getInt("TAMBO_RETRY_BACKOFF_MS", int(cfg.RetryBackoff/time.Millisecond), 0, 60_000)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RetryBackoff = time.Duration(backoffMS) * time.Millisecond
+
+	upstreamSeconds, err := getInt("TAMBO_UPSTREAM_TIMEOUT_SECONDS", int(cfg.UpstreamTimeout/time.Second), 1, 86_400)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.UpstreamTimeout = time.Duration(upstreamSeconds) * time.Second
+
+	resyncSeconds, err := getInt("TAMBO_RESYNC_SECONDS", int(cfg.ResyncInterval/time.Second), 1, 86_400)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.ResyncInterval = time.Duration(resyncSeconds) * time.Second
+
+	return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func getInt(key string, fallback, min, max int) (int, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer: %w", key, err)
+	}
+	if parsed < min || parsed > max {
+		return 0, fmt.Errorf("%s must be between %d and %d", key, min, max)
+	}
+	return parsed, nil
+}

@@ -1,0 +1,87 @@
+package router
+
+import (
+	"strconv"
+	"sync"
+	"testing"
+)
+
+func TestBuildSnapshotFromDockerLabels(t *testing.T) {
+	snapshot := BuildSnapshot([]Container{{Name: "/vllm-qwen", Labels: map[string]string{LabelEnabled: "true", LabelModel: "qwen3-32b", LabelPort: "8000"}}})
+	route, ok := snapshot.Routes["qwen3-32b"]
+	if !ok {
+		t.Fatalf("expected route")
+	}
+	if route.Container != "vllm-qwen" || route.URLString != "http://vllm-qwen:8000" {
+		t.Fatalf("unexpected route: %#v", route)
+	}
+	if len(snapshot.Warnings) != 0 || len(snapshot.Conflicts) != 0 {
+		t.Fatalf("unexpected warnings/conflicts: %#v %#v", snapshot.Warnings, snapshot.Conflicts)
+	}
+}
+
+func TestBuildSnapshotInvalidLabelsIgnoredWithWarnings(t *testing.T) {
+	snapshot := BuildSnapshot([]Container{
+		{Name: "disabled", Labels: map[string]string{LabelEnabled: "false", LabelModel: "ignored", LabelPort: "8000"}},
+		{Name: "missing-model", Labels: map[string]string{LabelEnabled: "true", LabelPort: "8000"}},
+		{Name: "bad-port", Labels: map[string]string{LabelEnabled: "true", LabelModel: "bad", LabelPort: "not-a-port"}},
+	})
+	if len(snapshot.Routes) != 0 {
+		t.Fatalf("expected no routes, got %#v", snapshot.Routes)
+	}
+	if len(snapshot.Warnings) != 2 {
+		t.Fatalf("expected two warnings, got %#v", snapshot.Warnings)
+	}
+}
+
+func TestDuplicateModelConflictUnroutable(t *testing.T) {
+	snapshot := BuildSnapshot([]Container{
+		{Name: "a", Labels: map[string]string{LabelEnabled: "true", LabelModel: "m", LabelPort: "8000"}},
+		{Name: "b", Labels: map[string]string{LabelEnabled: "true", LabelModel: "m", LabelPort: "8001"}},
+	})
+	if _, ok := snapshot.Routes["m"]; ok {
+		t.Fatalf("duplicate model should not be routable")
+	}
+	conflict, ok := snapshot.Conflicts["m"]
+	if !ok || len(conflict.Routes) != 2 {
+		t.Fatalf("expected conflict with two routes, got %#v", snapshot.Conflicts)
+	}
+
+	store := NewStore()
+	store.Store(snapshot)
+	route, ok := store.Lookup("m")
+	if !ok || !route.Conflict {
+		t.Fatalf("expected conflict lookup, got %#v ok=%v", route, ok)
+	}
+}
+
+func TestHotReloadStoreSwapsSafely(t *testing.T) {
+	store := NewStore()
+	first := BuildSnapshot([]Container{{Name: "a", Labels: map[string]string{LabelEnabled: "true", LabelModel: "a", LabelPort: "8000"}}})
+	store.Store(first)
+	if _, ok := store.Lookup("a"); !ok {
+		t.Fatalf("expected initial route")
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 25; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			model := "m" + strconv.Itoa(i)
+			s := BuildSnapshot([]Container{{Name: "c" + strconv.Itoa(i), Labels: map[string]string{LabelEnabled: "true", LabelModel: model, LabelPort: "8000"}}})
+			store.Store(s)
+			_, _ = store.Lookup(model)
+		}(i)
+	}
+	wg.Wait()
+
+	final := BuildSnapshot([]Container{{Name: "b", Labels: map[string]string{LabelEnabled: "true", LabelModel: "b", LabelPort: "9000"}}})
+	store.Store(final)
+	if _, ok := store.Lookup("a"); ok {
+		t.Fatalf("old route should be gone")
+	}
+	if route, ok := store.Lookup("b"); !ok || route.URLString != "http://b:9000" {
+		t.Fatalf("expected new route, got %#v ok=%v", route, ok)
+	}
+}

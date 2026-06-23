@@ -1,0 +1,130 @@
+package router
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/carlos-sarmiento/tambo-router/internal/auth"
+	"github.com/carlos-sarmiento/tambo-router/internal/openai"
+	"github.com/carlos-sarmiento/tambo-router/internal/proxy"
+)
+
+type Handler struct {
+	Store  *Store
+	Proxy  *proxy.Proxy
+	Auth   auth.Middleware
+	Logger *slog.Logger
+}
+
+func (h Handler) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", h.handleHealth)
+	mux.HandleFunc("GET /health/downstreams", h.handleDownstreams)
+	mux.Handle("/v1/", h.Auth.Wrap(http.HandlerFunc(h.handleV1)))
+	return mux
+}
+
+func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+		h.handleModels(w, r)
+		return
+	}
+	if !strings.HasPrefix(r.URL.Path, "/v1/") {
+		http.NotFound(w, r)
+		return
+	}
+
+	model, cleanup, err := ExtractModel(r)
+	defer cleanup()
+	if r.Body != nil {
+		defer r.Body.Close()
+	}
+	if err != nil {
+		if errors.Is(err, ErrMissingModel) {
+			openai.WriteError(w, http.StatusBadRequest, "invalid_request_error", "model_missing", "Tambo could not determine the target model from this request. Include a top-level JSON model field or multipart form field named model.", "model")
+			return
+		}
+		h.log().Warn("malformed model extraction", "path", r.URL.Path, "error", err)
+		openai.WriteError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request_body", "Tambo could not extract the target model: "+err.Error(), "model")
+		return
+	}
+
+	route, ok := h.Store.Lookup(model)
+	if !ok {
+		openai.WriteError(w, http.StatusNotFound, "invalid_request_error", "model_not_found", "No Docker-labeled backend is registered for model "+model, "model")
+		return
+	}
+	if route.Conflict {
+		openai.WriteError(w, http.StatusServiceUnavailable, "upstream_conflict", "duplicate_model_registration", "Model "+model+" has duplicate Docker label registrations and is unroutable", "model")
+		return
+	}
+	h.Proxy.ServeHTTP(w, r, proxy.Upstream{Model: route.Model, Container: route.Container, URL: route.URL, URLString: route.URLString})
+}
+
+func (h Handler) handleModels(w http.ResponseWriter, _ *http.Request) {
+	type model struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		Created int64  `json:"created"`
+		OwnedBy string `json:"owned_by"`
+	}
+	models := h.Store.Models()
+	data := make([]model, 0, len(models))
+	for _, route := range models {
+		data = append(data, model{ID: route.Model, Object: "model", Created: 0, OwnedBy: "docker:" + route.Container})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+func (h Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	snapshot := h.Store.Snapshot()
+	status := "ok"
+	if len(snapshot.Conflicts) > 0 || len(snapshot.Warnings) > 0 {
+		status = "degraded"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       status,
+		"models":       len(snapshot.Routes),
+		"conflicts":    len(snapshot.Conflicts),
+		"generated_at": snapshot.GeneratedAt,
+	})
+}
+
+func (h Handler) handleDownstreams(w http.ResponseWriter, _ *http.Request) {
+	snapshot := h.Store.Snapshot()
+	routes := make([]Route, 0, len(snapshot.Routes))
+	for _, route := range snapshot.Routes {
+		routes = append(routes, route)
+	}
+	sort.Slice(routes, func(i, j int) bool { return routes[i].Model < routes[j].Model })
+
+	conflicts := make([]Conflict, 0, len(snapshot.Conflicts))
+	for _, conflict := range snapshot.Conflicts {
+		conflicts = append(conflicts, conflict)
+	}
+	sort.Slice(conflicts, func(i, j int) bool { return conflicts[i].Model < conflicts[j].Model })
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generated_at": snapshot.GeneratedAt,
+		"routes":       routes,
+		"conflicts":    conflicts,
+		"warnings":     snapshot.Warnings,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (h Handler) log() *slog.Logger {
+	if h.Logger != nil {
+		return h.Logger
+	}
+	return slog.Default()
+}
