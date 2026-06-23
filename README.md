@@ -91,6 +91,16 @@ networks:
 
 ## Tests
 
+Unit/in-process integration tests:
+
 ```bash
 go test ./...
 ```
+
+Docker e2e smoke test:
+
+```bash
+scripts/e2e-docker-proxy.sh
+```
+
+The e2e script builds the Tambo image, builds a tiny Python echo backend image, runs both containers on a shared Docker network, labels the backend with `tambo.enabled=true`, `tambo.model=<model>`, and `tambo.port=8000`, then sends a real `curl` request through Tambo and asserts the backend received the unchanged method, path, query, headers, and body.
