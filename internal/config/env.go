@@ -9,28 +9,45 @@ import (
 
 // Config contains operational settings. Model routes are discovered from Docker labels, not config files.
 type Config struct {
-	Listen          string
-	DockerSocket    string
-	BearerToken     string
-	Retries         int
-	RetryBackoff    time.Duration
-	UpstreamTimeout time.Duration
-	ResyncInterval  time.Duration
+	Listen                     string
+	DockerSocket               string
+	BearerToken                string
+	Retries                    int
+	RetryBackoff               time.Duration
+	UpstreamTimeout            time.Duration
+	ResyncInterval             time.Duration
+	RequestLogging             bool
+	RequestLoggingBodies       bool
+	RequestLogSensitiveHeaders bool
+	RequestLogMaxBodyBytes     int
 }
 
 func FromEnv() (Config, error) {
 	cfg := Config{
-		Listen:          getEnv("TAMBO_LISTEN", ":8080"),
-		DockerSocket:    getEnv("TAMBO_DOCKER_SOCKET", "/var/run/docker.sock"),
-		BearerToken:     os.Getenv("TAMBO_BEARER_TOKEN"),
-		Retries:         1,
-		RetryBackoff:    150 * time.Millisecond,
-		UpstreamTimeout: 600 * time.Second,
-		ResyncInterval:  30 * time.Second,
+		Listen:                 getEnv("TAMBO_LISTEN", ":8080"),
+		DockerSocket:           getEnv("TAMBO_DOCKER_SOCKET", "/var/run/docker.sock"),
+		BearerToken:            os.Getenv("TAMBO_BEARER_TOKEN"),
+		Retries:                1,
+		RetryBackoff:           150 * time.Millisecond,
+		UpstreamTimeout:        600 * time.Second,
+		ResyncInterval:         30 * time.Second,
+		RequestLogMaxBodyBytes: 16 * 1024,
 	}
 
 	var err error
 	if cfg.Retries, err = getInt("TAMBO_RETRIES", cfg.Retries, 0, 10); err != nil {
+		return Config{}, err
+	}
+	if cfg.RequestLogging, err = getBool("TAMBO_REQUEST_LOGGING", cfg.RequestLogging); err != nil {
+		return Config{}, err
+	}
+	if cfg.RequestLoggingBodies, err = getBool("TAMBO_REQUEST_LOG_BODIES", cfg.RequestLoggingBodies); err != nil {
+		return Config{}, err
+	}
+	if cfg.RequestLogSensitiveHeaders, err = getBool("TAMBO_REQUEST_LOG_SENSITIVE_HEADERS", cfg.RequestLogSensitiveHeaders); err != nil {
+		return Config{}, err
+	}
+	if cfg.RequestLogMaxBodyBytes, err = getInt("TAMBO_REQUEST_LOG_MAX_BODY_BYTES", cfg.RequestLogMaxBodyBytes, 0, 10*1024*1024); err != nil {
 		return Config{}, err
 	}
 	backoffMS, err := getInt("TAMBO_RETRY_BACKOFF_MS", int(cfg.RetryBackoff/time.Millisecond), 0, 60_000)
@@ -72,6 +89,18 @@ func getInt(key string, fallback, min, max int) (int, error) {
 	}
 	if parsed < min || parsed > max {
 		return 0, fmt.Errorf("%s must be between %d and %d", key, min, max)
+	}
+	return parsed, nil
+}
+
+func getBool(key string, fallback bool) (bool, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean: %w", key, err)
 	}
 	return parsed, nil
 }

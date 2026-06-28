@@ -48,7 +48,18 @@ func main() {
 	go manager.Run(ctx)
 
 	px := proxy.New(cfg.UpstreamTimeout, cfg.Retries, cfg.RetryBackoff, logger)
-	handler := router.Handler{Store: store, Proxy: px, Auth: auth.Middleware{Token: cfg.BearerToken}, Logger: logger}
+	handler := router.Handler{
+		Store:  store,
+		Proxy:  px,
+		Auth:   auth.Middleware{Token: cfg.BearerToken},
+		Logger: logger,
+		RequestLog: router.RequestLogOptions{
+			Enabled:                 cfg.RequestLogging,
+			IncludeBody:             cfg.RequestLoggingBodies,
+			IncludeSensitiveHeaders: cfg.RequestLogSensitiveHeaders,
+			MaxBodyBytes:            int64(cfg.RequestLogMaxBodyBytes),
+		},
+	}
 	server := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           handler.Routes(),
@@ -62,7 +73,7 @@ func main() {
 		_ = server.Shutdown(shutdownCtx)
 	}()
 
-	logger.Info("starting tambo", "listen", cfg.Listen, "docker_socket", cfg.DockerSocket)
+	logger.Info("starting tambo", "listen", cfg.Listen, "docker_socket", cfg.DockerSocket, "request_logging", cfg.RequestLogging, "request_log_bodies", cfg.RequestLoggingBodies, "request_log_sensitive_headers", cfg.RequestLogSensitiveHeaders)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server failed", "error", err)
 		os.Exit(1)

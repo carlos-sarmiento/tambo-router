@@ -42,9 +42,19 @@ TAMBO_RETRIES=1
 TAMBO_RETRY_BACKOFF_MS=150
 TAMBO_UPSTREAM_TIMEOUT_SECONDS=600
 TAMBO_RESYNC_SECONDS=30
+TAMBO_REQUEST_LOGGING=false
+TAMBO_REQUEST_LOG_BODIES=false
+TAMBO_REQUEST_LOG_SENSITIVE_HEADERS=false
+TAMBO_REQUEST_LOG_MAX_BODY_BYTES=16384
 ```
 
 If `TAMBO_BEARER_TOKEN` is set, all `/v1/*` endpoints require `Authorization: Bearer <token>`. `/health` endpoints are unauthenticated.
+
+Set `TAMBO_REQUEST_LOGGING=true` to emit one structured log line for every HTTP request, including requests that Tambo rejects before proxying. The log includes method, path, query, status, duration, remote address, user agent, request content length, and response bytes.
+
+Set `TAMBO_REQUEST_LOG_BODIES=true` only while debugging to also log redacted request/response headers and captured request/response bodies. Body capture is capped by `TAMBO_REQUEST_LOG_MAX_BODY_BYTES`; larger bodies are truncated in the log while the full request is still forwarded. Sensitive headers such as `Authorization`, cookies, and API keys are logged as `[REDACTED]` by default.
+
+If you need to debug exact authentication failures, set `TAMBO_REQUEST_LOG_SENSITIVE_HEADERS=true` as well. This logs sensitive header values, including `Authorization`, so only enable it briefly in trusted log sinks and turn it back off after debugging.
 
 ## Endpoints
 

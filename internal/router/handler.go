@@ -14,10 +14,11 @@ import (
 )
 
 type Handler struct {
-	Store  *Store
-	Proxy  *proxy.Proxy
-	Auth   auth.Middleware
-	Logger *slog.Logger
+	Store      *Store
+	Proxy      *proxy.Proxy
+	Auth       auth.Middleware
+	Logger     *slog.Logger
+	RequestLog RequestLogOptions
 }
 
 func (h Handler) Routes() http.Handler {
@@ -25,7 +26,7 @@ func (h Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /health", h.handleHealth)
 	mux.HandleFunc("GET /health/downstreams", h.handleDownstreams)
 	mux.Handle("/v1/", h.Auth.Wrap(http.HandlerFunc(h.handleV1)))
-	return mux
+	return h.RequestLog.Wrap(mux, h.log())
 }
 
 func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {

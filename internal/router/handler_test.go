@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -73,6 +74,107 @@ func TestUnknownModelReturnsOpenAI404(t *testing.T) {
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), "model_not_found") {
 		t.Fatalf("unexpected response: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestRequestLoggingCapturesRootNotFound(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	h := testHandlerWithRequestLog(t, "http://example.local:8000", "", 0, RequestLogOptions{Enabled: true}, logger)
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"model":"m"}`))
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	entry := singleLogEntry(t, logs.String())
+	if entry["msg"] != "http request completed" || entry["path"] != "/" || int(entry["status"].(float64)) != http.StatusNotFound {
+		t.Fatalf("unexpected log entry: %#v", entry)
+	}
+	if _, ok := entry["request_body"]; ok {
+		t.Fatalf("body was logged when body logging is disabled: %#v", entry)
+	}
+}
+
+func TestRequestLoggingCapturesBodiesAndRedactsSensitiveHeaders(t *testing.T) {
+	var upstreamBody string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upstreamBody = string(body)
+		w.Header().Set("Set-Cookie", "session=secret")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	h := testHandlerWithRequestLog(t, upstream.URL, "secret", 0, RequestLogOptions{Enabled: true, IncludeBody: true, MaxBodyBytes: 1024}, logger)
+
+	body := `{"model":"m","input":"hello"}`
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Cookie", "session=secret")
+	req.Header.Set("Api-Key", "secret-api-key")
+	req.Header.Set("X-Provider-Api_Key", "secret-provider-key")
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if upstreamBody != body {
+		t.Fatalf("request body was not preserved: got %q want %q", upstreamBody, body)
+	}
+
+	entry := singleLogEntry(t, logs.String())
+	if entry["request_body"] != body || entry["response_body"] != `{"ok":true}` {
+		t.Fatalf("unexpected logged bodies: %#v", entry)
+	}
+	requestHeaders := entry["request_headers"].(map[string]any)
+	if got := requestHeaders["Authorization"].([]any)[0]; got != "[REDACTED]" {
+		t.Fatalf("authorization header was not redacted: %#v", requestHeaders)
+	}
+	if got := requestHeaders["Cookie"].([]any)[0]; got != "[REDACTED]" {
+		t.Fatalf("cookie header was not redacted: %#v", requestHeaders)
+	}
+	if got := requestHeaders["Api-Key"].([]any)[0]; got != "[REDACTED]" {
+		t.Fatalf("api-key header was not redacted: %#v", requestHeaders)
+	}
+	if got := requestHeaders["X-Provider-Api_key"].([]any)[0]; got != "[REDACTED]" {
+		t.Fatalf("api_key variant header was not redacted: %#v", requestHeaders)
+	}
+	responseHeaders := entry["response_headers"].(map[string]any)
+	if got := responseHeaders["Set-Cookie"].([]any)[0]; got != "[REDACTED]" {
+		t.Fatalf("set-cookie header was not redacted: %#v", responseHeaders)
+	}
+}
+
+func TestRequestLoggingCanIncludeSensitiveHeadersForAuthDebugging(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	h := testHandlerWithRequestLog(t, "http://example.local:8000", "secret", 0, RequestLogOptions{Enabled: true, IncludeBody: true, IncludeSensitiveHeaders: true, MaxBodyBytes: 1024}, logger)
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+	req.Header.Set("Authorization", "Bearer wrong-token")
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	entry := singleLogEntry(t, logs.String())
+	requestHeaders := entry["request_headers"].(map[string]any)
+	if got := requestHeaders["Authorization"].([]any)[0]; got != "Bearer wrong-token" {
+		t.Fatalf("authorization header was not logged for debugging: %#v", requestHeaders)
 	}
 }
 
@@ -172,6 +274,11 @@ func TestStreamingResponseIsProxiedWithoutWaitingForWholeBody(t *testing.T) {
 
 func testHandler(t *testing.T, upstreamURL, token string, retries int) http.Handler {
 	t.Helper()
+	return testHandlerWithRequestLog(t, upstreamURL, token, retries, RequestLogOptions{}, nil)
+}
+
+func testHandlerWithRequestLog(t *testing.T, upstreamURL, token string, retries int, requestLog RequestLogOptions, logger *slog.Logger) http.Handler {
+	t.Helper()
 	parsed, err := url.Parse(upstreamURL)
 	if err != nil {
 		t.Fatal(err)
@@ -179,5 +286,18 @@ func testHandler(t *testing.T, upstreamURL, token string, retries int) http.Hand
 	store := NewStore()
 	store.Store(Snapshot{Routes: map[string]Route{"m": {Model: "m", Container: "container-m", URL: parsed, URLString: parsed.String(), Healthy: true}}, Conflicts: map[string]Conflict{}})
 	px := proxy.New(2*time.Second, retries, 1*time.Millisecond, nil)
-	return Handler{Store: store, Proxy: px, Auth: auth.Middleware{Token: token}}.Routes()
+	return Handler{Store: store, Proxy: px, Auth: auth.Middleware{Token: token}, Logger: logger, RequestLog: requestLog}.Routes()
+}
+
+func singleLogEntry(t *testing.T, logs string) map[string]any {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(logs), "\n")
+	if len(lines) != 1 || lines[0] == "" {
+		t.Fatalf("got %d log lines, want 1: %q", len(lines), logs)
+	}
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &entry); err != nil {
+		t.Fatalf("invalid JSON log line: %v\n%s", err, lines[0])
+	}
+	return entry
 }
