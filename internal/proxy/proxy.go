@@ -23,20 +23,22 @@ type Upstream struct {
 }
 
 type Proxy struct {
-	Client       *http.Client
-	Retries      int
-	RetryBackoff time.Duration
-	Logger       *slog.Logger
+	Client          *http.Client
+	Retries         int
+	RetryBackoff    time.Duration
+	UpstreamTimeout time.Duration
+	Logger          *slog.Logger
 }
 
 func New(timeout time.Duration, retries int, backoff time.Duration, logger *slog.Logger) *Proxy {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = http.ProxyFromEnvironment
 	return &Proxy{
-		Client:       &http.Client{Transport: transport, Timeout: timeout},
-		Retries:      retries,
-		RetryBackoff: backoff,
-		Logger:       logger,
+		Client:          &http.Client{Transport: transport},
+		Retries:         retries,
+		RetryBackoff:    backoff,
+		UpstreamTimeout: timeout,
+		Logger:          logger,
 	}
 }
 
@@ -53,30 +55,45 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream
 	var lastErr error
 	var lastStatus int
 	for attempt := 0; attempt < attempts; attempt++ {
+		if r.Context().Err() != nil {
+			return
+		}
 		if attempt > 0 {
 			p.log().Warn("retrying upstream request", "model", route.Model, "container", route.Container, "attempt", attempt+1, "max_attempts", attempts, "last_error", errString(lastErr), "last_status", lastStatus)
 			if p.RetryBackoff > 0 {
+				timer := time.NewTimer(p.RetryBackoff)
 				select {
-				case <-time.After(p.RetryBackoff):
+				case <-timer.C:
 				case <-r.Context().Done():
+					timer.Stop()
 					return
 				}
 			}
 		}
 
-		upstreamReq, err := newUpstreamRequest(r.Context(), r, route.URL, attempt)
+		attemptCtx, cancelAttempt := p.attemptContext(r.Context())
+		upstreamReq, err := newUpstreamRequest(attemptCtx, r, route.URL, attempt)
 		if err != nil {
+			cancelAttempt()
 			openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, route.Container, route.URLString, err.Error())
 			return
 		}
 		resp, err := p.Client.Do(upstreamReq)
 		if err != nil {
+			cancelAttempt()
+			if r.Context().Err() != nil {
+				return
+			}
 			lastErr = err
 			if attempt+1 < attempts && retryableTransportError(err) {
 				continue
 			}
 			p.log().Warn("upstream transport failure", "model", route.Model, "container", route.Container, "url", route.URLString, "error", err)
-			openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, route.Container, route.URLString, err.Error())
+			status := http.StatusBadGateway
+			if errors.Is(err, context.DeadlineExceeded) {
+				status = http.StatusGatewayTimeout
+			}
+			openai.WriteUpstreamError(w, status, route.Model, route.Container, route.URLString, err.Error())
 			return
 		}
 
@@ -84,10 +101,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream
 			lastStatus = resp.StatusCode
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
+			cancelAttempt()
 			continue
 		}
 
 		copyResponse(w, resp)
+		cancelAttempt()
 		return
 	}
 
@@ -96,6 +115,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream
 		return
 	}
 	openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, route.Container, route.URLString, fmt.Sprintf("upstream returned retryable status %d", lastStatus))
+}
+
+func (p *Proxy) attemptContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if p.UpstreamTimeout <= 0 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, p.UpstreamTimeout)
 }
 
 func newUpstreamRequest(ctx context.Context, original *http.Request, base *url.URL, attempt int) (*http.Request, error) {
@@ -215,7 +241,7 @@ func appendForwardedFor(header http.Header, remoteAddr string) {
 }
 
 func retryableTransportError(err error) bool {
-	return err != nil
+	return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 func retryableStatus(status int) bool {
