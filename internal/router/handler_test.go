@@ -66,6 +66,55 @@ func TestModelsEndpointReturnsDiscoveredModels(t *testing.T) {
 	}
 }
 
+func TestPrefixedSlashAliasRoutesRequestToModelContainer(t *testing.T) {
+	var receivedModel string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		receivedModel = body.Model
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	parsed, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore()
+	snapshot := BuildSnapshot([]Container{{
+		Name: "container-m",
+		Labels: map[string]string{
+			LabelEnabled: "true",
+			LabelModel:   "canonical-model",
+			LabelAliases: "openai/gpt-5",
+			LabelPort:    parsed.Port(),
+		},
+	}})
+	for model, route := range snapshot.Routes {
+		route.URL = parsed
+		route.URLString = parsed.String()
+		snapshot.Routes[model] = route
+	}
+	store.Store(snapshot)
+
+	h := Handler{Store: store, Proxy: proxy.New(2*time.Second, 0, time.Millisecond, nil)}.Routes()
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"tambo/openai/gpt-5"}`))
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if receivedModel != "tambo/openai/gpt-5" {
+		t.Fatalf("proxied model=%q want alias to remain unchanged", receivedModel)
+	}
+}
+
 func TestUnknownModelReturnsOpenAI404(t *testing.T) {
 	h := testHandler(t, "http://example.local:8000", "", 0)
 	rr := httptest.NewRecorder()

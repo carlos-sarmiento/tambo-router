@@ -20,6 +20,34 @@ func TestBuildSnapshotFromDockerLabels(t *testing.T) {
 	}
 }
 
+func TestBuildSnapshotRegistersCommaSeparatedAliases(t *testing.T) {
+	snapshot := BuildSnapshot([]Container{{
+		Name: "/vllm-qwen",
+		Labels: map[string]string{
+			LabelEnabled: "true",
+			LabelModel:   "qwen3-32b",
+			LabelAliases: "qwen, openai/gpt-5, ,qwen,qwen3-32b",
+			LabelPort:    "8000",
+		},
+	}})
+
+	for _, model := range []string{"qwen3-32b", "qwen", "tambo/qwen", "openai/gpt-5", "tambo/openai/gpt-5"} {
+		route, ok := snapshot.Routes[model]
+		if !ok {
+			t.Fatalf("expected route for %q", model)
+		}
+		if route.Model != model || route.Container != "vllm-qwen" || route.URLString != "http://vllm-qwen:8000" {
+			t.Fatalf("unexpected route for %q: %#v", model, route)
+		}
+	}
+	if len(snapshot.Routes) != 5 {
+		t.Fatalf("expected canonical model and raw/prefixed routes for two unique aliases, got %#v", snapshot.Routes)
+	}
+	if len(snapshot.Warnings) != 0 || len(snapshot.Conflicts) != 0 {
+		t.Fatalf("unexpected warnings/conflicts: %#v %#v", snapshot.Warnings, snapshot.Conflicts)
+	}
+}
+
 func TestBuildSnapshotInvalidLabelsIgnoredWithWarnings(t *testing.T) {
 	snapshot := BuildSnapshot([]Container{
 		{Name: "disabled", Labels: map[string]string{LabelEnabled: "false", LabelModel: "ignored", LabelPort: "8000"}},
@@ -52,6 +80,42 @@ func TestDuplicateModelConflictUnroutable(t *testing.T) {
 	route, ok := store.Lookup("m")
 	if !ok || !route.Conflict {
 		t.Fatalf("expected conflict lookup, got %#v ok=%v", route, ok)
+	}
+}
+
+func TestAliasCollisionWithAnotherModelIsUnroutable(t *testing.T) {
+	snapshot := BuildSnapshot([]Container{
+		{Name: "a", Labels: map[string]string{LabelEnabled: "true", LabelModel: "model-a", LabelAliases: "shared", LabelPort: "8000"}},
+		{Name: "b", Labels: map[string]string{LabelEnabled: "true", LabelModel: "shared", LabelPort: "8001"}},
+	})
+
+	if _, ok := snapshot.Routes["shared"]; ok {
+		t.Fatalf("conflicting alias should not be routable")
+	}
+	if _, ok := snapshot.Routes["model-a"]; !ok {
+		t.Fatalf("non-conflicting canonical model should remain routable")
+	}
+	conflict, ok := snapshot.Conflicts["shared"]
+	if !ok || len(conflict.Routes) != 2 {
+		t.Fatalf("expected alias conflict with two routes, got %#v", snapshot.Conflicts)
+	}
+}
+
+func TestPrefixedAliasCollisionWithAnotherModelIsUnroutable(t *testing.T) {
+	snapshot := BuildSnapshot([]Container{
+		{Name: "a", Labels: map[string]string{LabelEnabled: "true", LabelModel: "model-a", LabelAliases: "openai/gpt-5", LabelPort: "8000"}},
+		{Name: "b", Labels: map[string]string{LabelEnabled: "true", LabelModel: "tambo/openai/gpt-5", LabelPort: "8001"}},
+	})
+
+	if _, ok := snapshot.Routes["tambo/openai/gpt-5"]; ok {
+		t.Fatalf("conflicting prefixed alias should not be routable")
+	}
+	if _, ok := snapshot.Routes["openai/gpt-5"]; !ok {
+		t.Fatalf("raw alias should remain routable")
+	}
+	conflict, ok := snapshot.Conflicts["tambo/openai/gpt-5"]
+	if !ok || len(conflict.Routes) != 2 {
+		t.Fatalf("expected prefixed alias conflict with two routes, got %#v", snapshot.Conflicts)
 	}
 }
 

@@ -13,6 +13,7 @@ set -euo pipefail
 #   TAMBO_E2E_HOST_PORT=18080
 #   TAMBO_E2E_TOKEN=e2e-secret
 #   TAMBO_E2E_MODEL=e2e-model
+#   TAMBO_E2E_ALIAS=openai/gpt-5
 #   TAMBO_E2E_DOCKER_BIN=docker
 #   TAMBO_E2E_DOCKER_HOST=tcp://docker.example:2375
 #   TAMBO_E2E_TAMBO_DOCKER_HOST=tcp://172.17.0.1:2375
@@ -25,6 +26,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOST_PORT="${TAMBO_E2E_HOST_PORT:-18080}"
 TOKEN="${TAMBO_E2E_TOKEN:-e2e-secret}"
 MODEL="${TAMBO_E2E_MODEL:-e2e-model}"
+ALIAS="${TAMBO_E2E_ALIAS:-openai/gpt-5}"
+PREFIXED_ALIAS="tambo/$ALIAS"
 NETWORK="tambo-e2e-net"
 TAMBO_CONTAINER="tambo-e2e-router"
 BACKEND_CONTAINER="tambo-e2e-listener"
@@ -188,6 +191,7 @@ log "starting labeled echo backend container"
   --network "$NETWORK" \
   --label tambo.enabled=true \
   --label "tambo.model=$MODEL" \
+  --label "tambo.aliases=$ALIAS" \
   --label tambo.port=8000 \
   "$BACKEND_IMAGE" >/dev/null
 
@@ -232,9 +236,13 @@ for _ in $(seq 1 60); do
 done
 curl -fsS -H "Authorization: Bearer $TOKEN" "${CURL_BASE_URL}/v1/models" | grep -q "\"id\":\"$MODEL\"" \
   || fail "model $MODEL was not discovered by Tambo"
+curl -fsS -H "Authorization: Bearer $TOKEN" "${CURL_BASE_URL}/v1/models" | grep -q "\"id\":\"$ALIAS\"" \
+  || fail "alias $ALIAS was not discovered by Tambo"
+curl -fsS -H "Authorization: Bearer $TOKEN" "${CURL_BASE_URL}/v1/models" | grep -q "\"id\":\"$PREFIXED_ALIAS\"" \
+  || fail "prefixed alias $PREFIXED_ALIAS was not discovered by Tambo"
 
 cat > "$REQUEST_FILE" <<JSON
-{"model":"$MODEL","messages":[{"role":"user","content":"hello from tambo e2e"}],"temperature":0,"stream":false}
+{"model":"$PREFIXED_ALIAS","messages":[{"role":"user","content":"hello from tambo e2e"}],"temperature":0,"stream":false}
 JSON
 
 log "curling Tambo; expecting proxy to labeled backend"

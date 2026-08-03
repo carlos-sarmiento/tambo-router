@@ -11,9 +11,11 @@ import (
 )
 
 const (
-	LabelEnabled = "tambo.enabled"
-	LabelModel   = "tambo.model"
-	LabelPort    = "tambo.port"
+	LabelEnabled     = "tambo.enabled"
+	LabelModel       = "tambo.model"
+	LabelAliases     = "tambo.aliases"
+	LabelPort        = "tambo.port"
+	modelAliasPrefix = "tambo/"
 )
 
 type Container struct {
@@ -128,8 +130,24 @@ func BuildSnapshot(containers []Container) Snapshot {
 			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid upstream address: %v", err)})
 			continue
 		}
-		route := Route{Model: model, Container: name, URL: upstream, URLString: upstream.String(), Healthy: true}
-		candidates[model] = append(candidates[model], route)
+		models := []string{model}
+		seenAliases := map[string]struct{}{model: {}}
+		for _, alias := range parseAliases(labels[LabelAliases]) {
+			if _, ok := seenAliases[alias]; ok {
+				continue
+			}
+			seenAliases[alias] = struct{}{}
+			models = append(models, alias, modelAliasPrefix+alias)
+		}
+		seen := make(map[string]struct{}, len(models))
+		for _, routeModel := range models {
+			if _, ok := seen[routeModel]; ok {
+				continue
+			}
+			seen[routeModel] = struct{}{}
+			route := Route{Model: routeModel, Container: name, URL: upstream, URLString: upstream.String(), Healthy: true}
+			candidates[routeModel] = append(candidates[routeModel], route)
+		}
 	}
 
 	routes := map[string]Route{}
@@ -144,10 +162,21 @@ func BuildSnapshot(containers []Container) Snapshot {
 			found[i].Healthy = false
 		}
 		conflicts[model] = Conflict{Model: model, Routes: found}
-		warnings = append(warnings, Warning{Message: fmt.Sprintf("duplicate model registration for %q across %d containers", model, len(found))})
+		warnings = append(warnings, Warning{Message: fmt.Sprintf("duplicate model or alias registration for %q across %d containers", model, len(found))})
 	}
 
 	return Snapshot{GeneratedAt: time.Now().UTC(), Routes: routes, Conflicts: conflicts, Warnings: warnings}
+}
+
+func parseAliases(value string) []string {
+	parts := strings.Split(value, ",")
+	aliases := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if alias := strings.TrimSpace(part); alias != "" {
+			aliases = append(aliases, alias)
+		}
+	}
+	return aliases
 }
 
 func normalizeContainerName(name string) string {
