@@ -63,6 +63,15 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 		openai.WriteError(w, http.StatusServiceUnavailable, "upstream_conflict", "duplicate_model_registration", "Model "+model+" has duplicate Docker label registrations and is unroutable", "model")
 		return
 	}
+	if route.TargetModel != "" && route.TargetModel != model {
+		rewriteCleanup, err := RewriteModel(r, route.TargetModel)
+		defer rewriteCleanup()
+		if err != nil {
+			h.log().Warn("model rewrite failed", "path", r.URL.Path, "model", model, "target_model", route.TargetModel, "error", err)
+			openai.WriteError(w, http.StatusInternalServerError, "api_error", "model_rewrite_failed", "Tambo could not rewrite alias "+model+" to canonical model "+route.TargetModel+": "+err.Error(), "model")
+			return
+		}
+	}
 	h.Proxy.ServeHTTP(w, r, proxy.Upstream{Model: route.Model, Container: route.Container, URL: route.URL, URLString: route.URLString})
 }
 

@@ -26,12 +26,13 @@ type Container struct {
 }
 
 type Route struct {
-	Model     string   `json:"model"`
-	Container string   `json:"container"`
-	URL       *url.URL `json:"-"`
-	URLString string   `json:"url"`
-	Healthy   bool     `json:"healthy"`
-	Conflict  bool     `json:"conflict"`
+	Model       string   `json:"model"`
+	TargetModel string   `json:"target_model,omitempty"`
+	Container   string   `json:"container"`
+	URL         *url.URL `json:"-"`
+	URLString   string   `json:"url"`
+	Healthy     bool     `json:"healthy"`
+	Conflict    bool     `json:"conflict"`
 }
 
 type Conflict struct {
@@ -145,7 +146,7 @@ func BuildSnapshot(containers []Container) Snapshot {
 				continue
 			}
 			seen[routeModel] = struct{}{}
-			route := Route{Model: routeModel, Container: name, URL: upstream, URLString: upstream.String(), Healthy: true}
+			route := Route{Model: routeModel, TargetModel: model, Container: name, URL: upstream, URLString: upstream.String(), Healthy: true}
 			candidates[routeModel] = append(candidates[routeModel], route)
 		}
 	}

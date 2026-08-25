@@ -10,6 +10,7 @@ provider abstraction. Tambo only does:
 - one shared bearer-token check
 - Docker label discovery
 - model-to-container routing
+- alias-to-canonical model rewriting
 - faithful HTTP proxying
 
 ## Docker labels
@@ -30,8 +31,12 @@ by `/v1/models` in both its raw and `tambo/`-prefixed forms. For example,
 `openai/gpt-5` routes as either `openai/gpt-5` or `tambo/openai/gpt-5`. Both
 forms route to the same container as `tambo.model`.
 
-Tambo preserves the requested model name in the proxied request body, so the
-backend must accept the exact raw or prefixed alias used by the caller.
+When a request uses a raw or prefixed alias, Tambo rewrites the model in the
+forwarded body to the canonical `tambo.model` value, so backends only need to
+serve their canonical model name. The rewrite covers top-level JSON `model`
+fields and multipart `model` form fields; rewritten JSON bodies are re-encoded,
+so field order may change while all other values are preserved. Requests that
+already use the canonical model are forwarded byte-for-byte unchanged.
 
 Aliases must be unique across all enabled containers. An alias that duplicates
 another alias or canonical `tambo.model` registration is reported as a conflict
@@ -153,6 +158,8 @@ scripts/e2e-docker-proxy.sh
 The e2e script builds the Tambo image, builds a tiny Python echo backend image,
 runs both containers on a shared Docker network, labels the backend with
 `tambo.enabled=true`, `tambo.model=<model>`, `tambo.aliases=<alias>`, and
-`tambo.port=8000`, then sends a real `curl` request using `tambo/<alias>`
-through Tambo and asserts the backend received the unchanged method, path,
-query, headers, and body.
+`tambo.port=8000`, then sends real `curl` requests through Tambo. The
+`tambo/<alias>` request must reach the backend with the model rewritten to the
+canonical `tambo.model` and every other field preserved; the canonical-model
+request must reach the backend with a byte-identical body. Method, path, query,
+and headers are asserted unchanged in both cases.

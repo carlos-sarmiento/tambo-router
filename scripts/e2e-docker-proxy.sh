@@ -257,20 +257,49 @@ status="$(curl -sS \
 
 [[ "$status" == "200" ]] || fail "expected HTTP 200 from proxied request, got $status with body: $(cat "$RESPONSE_FILE")"
 
-python3 - "$RESPONSE_FILE" "$REQUEST_FILE" <<'PY'
+python3 - "$RESPONSE_FILE" "$REQUEST_FILE" "$MODEL" <<'PY'
+import json
+import sys
+response_path, request_path, canonical_model = sys.argv[1:]
+response = json.load(open(response_path))
+sent = json.loads(open(request_path).read())
+response_body = json.loads(response["body"])
+assert response["ok"] is True, response
+assert response["method"] == "POST", response
+assert response["path"] == "/v1/chat/completions?trace=e2e", response
+assert response_body == dict(sent, model=canonical_model), (response_body, sent)
+headers = response["headers"]
+assert headers.get("content-type") == "application/json", headers
+assert headers.get("x-e2e-header") == "tambo-proxy-test", headers
+print("alias request assertions passed: model rewritten to canonical")
+PY
+
+CANONICAL_REQUEST_FILE="$TMPDIR/request-canonical.json"
+CANONICAL_RESPONSE_FILE="$TMPDIR/response-canonical.json"
+cat > "$CANONICAL_REQUEST_FILE" <<JSON
+{"model":"$MODEL","messages":[{"role":"user","content":"hello from tambo e2e"}],"temperature":0,"stream":false}
+JSON
+
+log "curling Tambo with canonical model; expecting byte-identical proxied body"
+status="$(curl -sS \
+  -o "$CANONICAL_RESPONSE_FILE" \
+  -w '%{http_code}' \
+  -X POST "${CURL_BASE_URL}/v1/chat/completions" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary "@$CANONICAL_REQUEST_FILE")"
+
+[[ "$status" == "200" ]] || fail "expected HTTP 200 from canonical proxied request, got $status with body: $(cat "$CANONICAL_RESPONSE_FILE")"
+
+python3 - "$CANONICAL_RESPONSE_FILE" "$CANONICAL_REQUEST_FILE" <<'PY'
 import json
 import sys
 response_path, request_path = sys.argv[1:]
 response = json.load(open(response_path))
 expected_body = open(request_path).read()
 assert response["ok"] is True, response
-assert response["method"] == "POST", response
-assert response["path"] == "/v1/chat/completions?trace=e2e", response
 assert response["body"] == expected_body, (response["body"], expected_body)
-headers = response["headers"]
-assert headers.get("content-type") == "application/json", headers
-assert headers.get("x-e2e-header") == "tambo-proxy-test", headers
-print("proxied response assertions passed")
+print("canonical request assertions passed: body byte-identical")
 PY
 
 if ! "$DOCKER_BIN" logs "$BACKEND_CONTAINER" 2>&1 | grep -q 'hello from tambo e2e'; then

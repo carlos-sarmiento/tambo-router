@@ -36,7 +36,7 @@ func TestBuildSnapshotRegistersCommaSeparatedAliases(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected route for %q", model)
 		}
-		if route.Model != model || route.Container != "vllm-qwen" || route.URLString != "http://vllm-qwen:8000" {
+		if route.Model != model || route.TargetModel != "qwen3-32b" || route.Container != "vllm-qwen" || route.URLString != "http://vllm-qwen:8000" {
 			t.Fatalf("unexpected route for %q: %#v", model, route)
 		}
 	}

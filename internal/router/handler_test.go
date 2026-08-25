@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -66,21 +67,119 @@ func TestModelsEndpointReturnsDiscoveredModels(t *testing.T) {
 	}
 }
 
-func TestPrefixedSlashAliasRoutesRequestToModelContainer(t *testing.T) {
+func TestAliasRequestRewritesModelToCanonical(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		requestModel  string
+		wantRewritten bool
+	}{
+		{name: "raw alias", requestModel: "openai/gpt-5", wantRewritten: true},
+		{name: "prefixed alias", requestModel: "tambo/openai/gpt-5", wantRewritten: true},
+		{name: "canonical model", requestModel: "canonical-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var receivedBody []byte
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				receivedBody = body
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}))
+			defer upstream.Close()
+
+			h := aliasTestHandler(t, upstream.URL)
+			sentBody := `{"model":"` + tc.requestModel + `","messages":[{"role":"user","content":"hi"}],"temperature":0.5}`
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(sentBody))
+			req.Header.Set("Content-Type", "application/json")
+			h.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			if !tc.wantRewritten {
+				if string(receivedBody) != sentBody {
+					t.Fatalf("canonical request body changed: got %q want %q", receivedBody, sentBody)
+				}
+				return
+			}
+			var forwarded struct {
+				Model    string          `json:"model"`
+				Messages json.RawMessage `json:"messages"`
+				Temp     float64         `json:"temperature"`
+			}
+			if err := json.Unmarshal(receivedBody, &forwarded); err != nil {
+				t.Fatalf("invalid forwarded body %q: %v", receivedBody, err)
+			}
+			if forwarded.Model != "canonical-model" {
+				t.Fatalf("proxied model=%q want canonical-model", forwarded.Model)
+			}
+			if string(forwarded.Messages) != `[{"role":"user","content":"hi"}]` || forwarded.Temp != 0.5 {
+				t.Fatalf("non-model fields not preserved: %q", receivedBody)
+			}
+		})
+	}
+}
+
+func TestAliasRequestRewritesMultipartModelField(t *testing.T) {
+	fileBytes := []byte{0x00, 0x01, 0x02, 0xff, 'a', 'u', 'd', 'i', 'o'}
 	var receivedModel string
+	var receivedFile []byte
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Model string `json:"model"`
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			return
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
+		receivedModel = r.FormValue("model")
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+			return
 		}
-		receivedModel = body.Model
+		defer file.Close()
+		receivedFile, _ = io.ReadAll(file)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
-	parsed, err := url.Parse(upstream.URL)
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "tambo/openai/gpt-5"); err != nil {
+		t.Fatal(err)
+	}
+	part, err := writer.CreateFormFile("file", "audio.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(fileBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	h := aliasTestHandler(t, upstream.URL)
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/audio/transcriptions", bytes.NewReader(body.Bytes()))
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if receivedModel != "canonical-model" {
+		t.Fatalf("proxied multipart model=%q want canonical-model", receivedModel)
+	}
+	if !bytes.Equal(receivedFile, fileBytes) {
+		t.Fatalf("file part not preserved: %v", receivedFile)
+	}
+}
+
+func aliasTestHandler(t *testing.T, upstreamURL string) http.Handler {
+	t.Helper()
+	parsed, err := url.Parse(upstreamURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,19 +199,7 @@ func TestPrefixedSlashAliasRoutesRequestToModelContainer(t *testing.T) {
 		snapshot.Routes[model] = route
 	}
 	store.Store(snapshot)
-
-	h := Handler{Store: store, Proxy: proxy.New(2*time.Second, 0, time.Millisecond, nil)}.Routes()
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"tambo/openai/gpt-5"}`))
-	req.Header.Set("Content-Type", "application/json")
-	h.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
-	}
-	if receivedModel != "tambo/openai/gpt-5" {
-		t.Fatalf("proxied model=%q want alias to remain unchanged", receivedModel)
-	}
+	return Handler{Store: store, Proxy: proxy.New(2*time.Second, 0, time.Millisecond, nil)}.Routes()
 }
 
 func TestUnknownModelReturnsOpenAI404(t *testing.T) {
