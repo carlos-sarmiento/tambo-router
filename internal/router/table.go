@@ -2,6 +2,7 @@ package router
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -15,6 +16,8 @@ const (
 	LabelModel       = "tambo.model"
 	LabelAliases     = "tambo.aliases"
 	LabelPort        = "tambo.port"
+	LabelDropHeaders = "tambo.drop_headers"
+	LabelDropJSON    = "tambo.drop_json_paths"
 	modelAliasPrefix = "tambo/"
 )
 
@@ -33,6 +36,8 @@ type Route struct {
 	URLString   string   `json:"url"`
 	Healthy     bool     `json:"healthy"`
 	Conflict    bool     `json:"conflict"`
+	DropHeaders []string `json:"drop_headers,omitempty"`
+	DropJSON    []string `json:"drop_json_paths,omitempty"`
 }
 
 type Conflict struct {
@@ -131,6 +136,16 @@ func BuildSnapshot(containers []Container) Snapshot {
 			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid upstream address: %v", err)})
 			continue
 		}
+		dropHeaders, err := parseDropHeaders(labels[LabelDropHeaders])
+		if err != nil {
+			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid %s: %v", LabelDropHeaders, err)})
+			continue
+		}
+		dropJSON, err := parseDropJSONPaths(labels[LabelDropJSON])
+		if err != nil {
+			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid %s: %v", LabelDropJSON, err)})
+			continue
+		}
 		models := []string{model}
 		seenAliases := map[string]struct{}{model: {}}
 		for _, alias := range parseAliases(labels[LabelAliases]) {
@@ -146,7 +161,11 @@ func BuildSnapshot(containers []Container) Snapshot {
 				continue
 			}
 			seen[routeModel] = struct{}{}
-			route := Route{Model: routeModel, TargetModel: model, Container: name, URL: upstream, URLString: upstream.String(), Healthy: true}
+			route := Route{
+				Model: routeModel, TargetModel: model, Container: name,
+				URL: upstream, URLString: upstream.String(), Healthy: true,
+				DropHeaders: dropHeaders, DropJSON: dropJSON,
+			}
 			candidates[routeModel] = append(candidates[routeModel], route)
 		}
 	}
@@ -170,14 +189,63 @@ func BuildSnapshot(containers []Container) Snapshot {
 }
 
 func parseAliases(value string) []string {
-	parts := strings.Split(value, ",")
-	aliases := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if alias := strings.TrimSpace(part); alias != "" {
-			aliases = append(aliases, alias)
+	return parseCommaSeparated(value, func(value string) string { return value })
+}
+
+func parseDropHeaders(value string) ([]string, error) {
+	headers := parseCommaSeparated(value, http.CanonicalHeaderKey)
+	for _, header := range headers {
+		if !validHeaderName(header) {
+			return nil, fmt.Errorf("%q is not a valid HTTP header name", header)
 		}
 	}
-	return aliases
+	return headers, nil
+}
+
+func parseDropJSONPaths(value string) ([]string, error) {
+	paths := parseCommaSeparated(value, func(value string) string { return value })
+	for _, path := range paths {
+		if _, err := parseJSONPath(path); err != nil {
+			return nil, fmt.Errorf("%q: %w", path, err)
+		}
+	}
+	return paths, nil
+}
+
+func parseCommaSeparated(value string, normalize func(string) string) []string {
+	parts := strings.Split(value, ",")
+	values := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		entry := normalize(strings.TrimSpace(part))
+		if entry == "" {
+			continue
+		}
+		if _, ok := seen[entry]; ok {
+			continue
+		}
+		seen[entry] = struct{}{}
+		values = append(values, entry)
+	}
+	return values
+}
+
+func validHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, char := range []byte(name) {
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9') {
+			continue
+		}
+		switch char {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeContainerName(name string) string {

@@ -2,6 +2,7 @@ package router
 
 import (
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -45,6 +46,58 @@ func TestBuildSnapshotRegistersCommaSeparatedAliases(t *testing.T) {
 	}
 	if len(snapshot.Warnings) != 0 || len(snapshot.Conflicts) != 0 {
 		t.Fatalf("unexpected warnings/conflicts: %#v %#v", snapshot.Warnings, snapshot.Conflicts)
+	}
+}
+
+func TestBuildSnapshotRegistersOptionalRequestFilters(t *testing.T) {
+	snapshot := BuildSnapshot([]Container{{
+		Name: "/vllm-qwen",
+		Labels: map[string]string{
+			LabelEnabled:     "true",
+			LabelModel:       "qwen3-32b",
+			LabelAliases:     "qwen",
+			LabelPort:        "8000",
+			LabelDropHeaders: " x-secret, X-Trace-ID, x-secret, ,",
+			LabelDropJSON:    " metadata.secret, $.messages[*].internal, metadata.secret, ,",
+		},
+	}})
+
+	for _, model := range []string{"qwen3-32b", "qwen", "tambo/qwen"} {
+		route, ok := snapshot.Routes[model]
+		if !ok {
+			t.Fatalf("expected route for %q", model)
+		}
+		if got, want := strings.Join(route.DropHeaders, ","), "X-Secret,X-Trace-Id"; got != want {
+			t.Fatalf("drop headers for %q = %q want %q", model, got, want)
+		}
+		if got, want := strings.Join(route.DropJSON, ","), "metadata.secret,$.messages[*].internal"; got != want {
+			t.Fatalf("drop JSON paths for %q = %q want %q", model, got, want)
+		}
+	}
+}
+
+func TestBuildSnapshotRequestFiltersAreOptional(t *testing.T) {
+	snapshot := BuildSnapshot([]Container{{Name: "backend", Labels: map[string]string{LabelEnabled: "true", LabelModel: "m", LabelPort: "8000"}}})
+	route := snapshot.Routes["m"]
+	if len(route.DropHeaders) != 0 || len(route.DropJSON) != 0 {
+		t.Fatalf("unexpected request filters: %#v", route)
+	}
+}
+
+func TestBuildSnapshotRejectsInvalidRequestFilterConfiguration(t *testing.T) {
+	tests := []map[string]string{
+		{LabelDropHeaders: "valid,not a header"},
+		{LabelDropJSON: "valid.path,$..recursive"},
+	}
+	for _, extra := range tests {
+		labels := map[string]string{LabelEnabled: "true", LabelModel: "m", LabelPort: "8000"}
+		for key, value := range extra {
+			labels[key] = value
+		}
+		snapshot := BuildSnapshot([]Container{{Name: "backend", Labels: labels}})
+		if len(snapshot.Routes) != 0 || len(snapshot.Warnings) != 1 {
+			t.Fatalf("invalid filter should make route unavailable with a warning: %#v", snapshot)
+		}
 	}
 }
 

@@ -16,10 +16,11 @@ import (
 )
 
 type Upstream struct {
-	Model     string
-	Container string
-	URL       *url.URL
-	URLString string
+	Model       string
+	Container   string
+	URL         *url.URL
+	URLString   string
+	DropHeaders []string
 }
 
 type Proxy struct {
@@ -78,6 +79,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream
 			openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, route.Container, route.URLString, err.Error())
 			return
 		}
+		dropRequestHeaders(upstreamReq, route.DropHeaders)
 		resp, err := p.Client.Do(upstreamReq)
 		if err != nil {
 			cancelAttempt()
@@ -237,6 +239,20 @@ func appendForwardedFor(header http.Header, remoteAddr string) {
 		header.Set("X-Forwarded-For", host)
 	} else {
 		header.Set("X-Forwarded-For", prior+", "+host)
+	}
+}
+
+func dropRequestHeaders(r *http.Request, headers []string) {
+	for _, header := range headers {
+		r.Header.Del(header)
+		switch {
+		case strings.EqualFold(header, "User-Agent"):
+			// An explicitly empty User-Agent prevents net/http from adding its default.
+			r.Header["User-Agent"] = []string{""}
+		case strings.EqualFold(header, "Content-Length"):
+			// Content-Length is represented by a Request field, not only Header.
+			r.ContentLength = -1
+		}
 	}
 }
 

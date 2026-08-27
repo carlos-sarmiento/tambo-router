@@ -23,6 +23,8 @@ labels:
   tambo.port: "8000"
   tambo.model: "qwen3-32b"
   tambo.aliases: "qwen,openai/gpt-5"
+  tambo.drop_headers: "X-Internal-Token,X-Trace-Metadata"
+  tambo.drop_json_paths: "metadata.internal,messages[*].internal"
 ```
 
 `tambo.aliases` is optional. Its value is a comma-separated list; whitespace
@@ -41,6 +43,23 @@ already use the canonical model are forwarded byte-for-byte unchanged.
 Aliases must be unique across all enabled containers. An alias that duplicates
 another alias or canonical `tambo.model` registration is reported as a conflict
 and is not routable.
+
+The two `tambo.drop_*` labels are optional. Their values are comma-separated:
+
+- `tambo.drop_headers` removes matching request headers before the request is
+  sent to the model backend. Header names are case-insensitive.
+- `tambo.drop_json_paths` removes matching values from JSON request bodies. It
+  accepts dot properties, array indexes, wildcards, an optional `$` root, and
+  bracket-quoted properties, such as `metadata.internal`, `items[0]`,
+  `messages[*].internal`, or `$["property.with.dots"]`.
+
+A configured header or JSON path that is absent from a request is a no-op.
+Routes without these labels are forwarded unchanged. JSON path filtering does
+not apply to multipart request bodies. When at least one JSON path matches, the
+body is re-encoded after removing the matching values.
+
+Invalid header names or unsupported JSON path syntax make the container
+unroutable and surface a warning through discovery logs and downstream health.
 
 Tambo builds upstream URLs as:
 
@@ -135,6 +154,8 @@ services:
       tambo.port: "8000"
       tambo.model: "qwen3-32b"
       tambo.aliases: "qwen,openai/gpt-5"
+      tambo.drop_headers: "X-Internal-Token"
+      tambo.drop_json_paths: "metadata.internal"
     networks: [models]
 
 networks:

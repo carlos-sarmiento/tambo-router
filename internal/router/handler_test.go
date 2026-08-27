@@ -360,6 +360,67 @@ func TestBackendUnsupportedEndpointPassesThroughUnchanged(t *testing.T) {
 	}
 }
 
+func TestRouteDropsConfiguredHeadersAndJSONPaths(t *testing.T) {
+	var upstreamHeaders http.Header
+	var upstreamBody []byte
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHeaders = r.Header.Clone()
+		var err error
+		upstreamBody, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	parsed, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore()
+	store.Store(Snapshot{Routes: map[string]Route{"m": {
+		Model: "m", TargetModel: "m", Container: "backend", URL: parsed, URLString: parsed.String(), Healthy: true,
+		DropHeaders: []string{"X-Secret", "X-Not-Present"},
+		DropJSON:    []string{"metadata.secret", "messages[*].internal", "items[1]", `$["dotted.key"].secret`, "absent.path"},
+	}}, Conflicts: map[string]Conflict{}})
+	h := Handler{Store: store, Proxy: proxy.New(2*time.Second, 0, 0, nil)}.Routes()
+
+	body := `{"model":"m","metadata":{"secret":"drop","keep":"yes"},"messages":[{"content":"one","internal":1},{"content":"two"}],"items":["zero","one","two"],"dotted.key":{"secret":true,"keep":true}}`
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("X-Secret", "remove me")
+	req.Header.Set("X-Keep", "keep me")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if upstreamHeaders.Get("X-Secret") != "" || upstreamHeaders.Get("X-Keep") != "keep me" {
+		t.Fatalf("unexpected upstream headers: %#v", upstreamHeaders)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(upstreamBody, &got); err != nil {
+		t.Fatalf("invalid upstream JSON %q: %v", upstreamBody, err)
+	}
+	metadata := got["metadata"].(map[string]any)
+	if _, ok := metadata["secret"]; ok || metadata["keep"] != "yes" {
+		t.Fatalf("metadata was not filtered correctly: %#v", metadata)
+	}
+	messages := got["messages"].([]any)
+	if _, ok := messages[0].(map[string]any)["internal"]; ok {
+		t.Fatalf("wildcard path was not dropped: %#v", messages)
+	}
+	items := got["items"].([]any)
+	if len(items) != 2 || items[0] != "zero" || items[1] != "two" {
+		t.Fatalf("array item was not dropped: %#v", items)
+	}
+	dotted := got["dotted.key"].(map[string]any)
+	if _, ok := dotted["secret"]; ok || dotted["keep"] != true {
+		t.Fatalf("bracket property was not filtered correctly: %#v", dotted)
+	}
+}
+
 func TestBinaryAudioResponseProxied(t *testing.T) {
 	payload := []byte{0x00, 0x11, 0xff, 0x22}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
