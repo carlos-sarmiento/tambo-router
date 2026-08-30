@@ -72,6 +72,11 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := MapJSONValues(r, route.MapJSON); err != nil {
+		h.log().Error("request JSON value mapping failed", "path", r.URL.Path, "model", model, "error", err)
+		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_map_failed", "Tambo could not apply the configured JSON value mappings: "+err.Error(), "body")
+		return
+	}
 	if err := DropJSONPaths(r, route.DropJSON); err != nil {
 		h.log().Error("request JSON filtering failed", "path", r.URL.Path, "model", model, "error", err)
 		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_filter_failed", "Tambo could not apply the configured JSON path filters: "+err.Error(), "body")

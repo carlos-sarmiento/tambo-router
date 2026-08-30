@@ -18,6 +18,7 @@ const (
 	LabelPort        = "tambo.port"
 	LabelDropHeaders = "tambo.drop_headers"
 	LabelDropJSON    = "tambo.drop_json_paths"
+	LabelMapJSON     = "tambo.map_json_values"
 	modelAliasPrefix = "tambo/"
 )
 
@@ -36,8 +37,9 @@ type Route struct {
 	URLString   string   `json:"url"`
 	Healthy     bool     `json:"healthy"`
 	Conflict    bool     `json:"conflict"`
-	DropHeaders []string `json:"drop_headers,omitempty"`
-	DropJSON    []string `json:"drop_json_paths,omitempty"`
+	DropHeaders []string       `json:"drop_headers,omitempty"`
+	DropJSON    []string       `json:"drop_json_paths,omitempty"`
+	MapJSON     []JSONValueMap `json:"map_json_values,omitempty"`
 }
 
 type Conflict struct {
@@ -146,6 +148,11 @@ func BuildSnapshot(containers []Container) Snapshot {
 			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid %s: %v", LabelDropJSON, err)})
 			continue
 		}
+		mapJSON, err := parseMapJSONValues(labels[LabelMapJSON])
+		if err != nil {
+			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid %s: %v", LabelMapJSON, err)})
+			continue
+		}
 		models := []string{model}
 		seenAliases := map[string]struct{}{model: {}}
 		for _, alias := range parseAliases(labels[LabelAliases]) {
@@ -164,7 +171,7 @@ func BuildSnapshot(containers []Container) Snapshot {
 			route := Route{
 				Model: routeModel, TargetModel: model, Container: name,
 				URL: upstream, URLString: upstream.String(), Healthy: true,
-				DropHeaders: dropHeaders, DropJSON: dropJSON,
+				DropHeaders: dropHeaders, DropJSON: dropJSON, MapJSON: mapJSON,
 			}
 			candidates[routeModel] = append(candidates[routeModel], route)
 		}

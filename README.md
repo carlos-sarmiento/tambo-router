@@ -25,6 +25,7 @@ labels:
   tambo.aliases: "qwen,openai/gpt-5"
   tambo.drop_headers: "X-Internal-Token,X-Trace-Metadata"
   tambo.drop_json_paths: "metadata.internal,messages[*].internal"
+  tambo.map_json_values: "reasoning.effort:high=xhigh"
 ```
 
 `tambo.aliases` is optional. Its value is a comma-separated list; whitespace
@@ -53,13 +54,24 @@ The two `tambo.drop_*` labels are optional. Their values are comma-separated:
   bracket-quoted properties, such as `metadata.internal`, `items[0]`,
   `messages[*].internal`, or `$["property.with.dots"]`.
 
-A configured header or JSON path that is absent from a request is a no-op.
-Routes without these labels are forwarded unchanged. JSON path filtering does
-not apply to multipart request bodies. When at least one JSON path matches, the
-body is re-encoded after removing the matching values.
+`tambo.map_json_values` is also optional and comma-separated. Each entry has
+the form `path:from=to` and rewrites the string value at `path` to `to` only
+when it exactly equals `from`, using the same path syntax as
+`tambo.drop_json_paths`. It exists for backends that reject specific values of
+otherwise-supported fields — for example one engine's Responses endpoint accepts
+`reasoning.effort` values `none`, `low`, `medium`, and `xhigh` but rejects
+`high`, so `reasoning.effort:high=xhigh` keeps clients that hard-code `high`
+working. Values are mapped before paths are dropped.
 
-Invalid header names or unsupported JSON path syntax make the container
-unroutable and surface a warning through discovery logs and downstream health.
+A configured header or JSON path that is absent from a request is a no-op, as
+is a value mapping whose path is missing or holds a different value. Routes
+without these labels are forwarded unchanged. JSON path filtering and value
+mapping do not apply to multipart request bodies. When at least one JSON path
+matches, the body is re-encoded after applying the change.
+
+Invalid header names, unsupported JSON path syntax, or malformed value-map
+entries make the container unroutable and surface a warning through discovery
+logs and downstream health.
 
 Tambo builds upstream URLs as:
 
