@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -17,6 +18,12 @@ import (
 	"github.com/carlos-sarmiento/tambo-router/internal/auth"
 	"github.com/carlos-sarmiento/tambo-router/internal/proxy"
 )
+
+type modelMetadataSourceFunc func(context.Context, *url.URL, string) map[string]any
+
+func (f modelMetadataSourceFunc) ModelMetadata(ctx context.Context, backend *url.URL, id string) map[string]any {
+	return f(ctx, backend, id)
+}
 
 func TestBearerTokenAuthentication(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) }))
@@ -64,6 +71,57 @@ func TestModelsEndpointReturnsDiscoveredModels(t *testing.T) {
 	}
 	if len(body.Data) != 1 || body.Data[0].ID != "m" {
 		t.Fatalf("unexpected models response: %s", rr.Body.String())
+	}
+}
+
+func TestModelsEndpointCopiesRichCanonicalMetadataToAliases(t *testing.T) {
+	parsed, _ := url.Parse("http://backend:8000")
+	store := NewStore()
+	snapshot := BuildSnapshot([]Container{{
+		Name: "backend",
+		Labels: map[string]string{
+			LabelEnabled: "true", LabelModel: "canonical-model",
+			LabelAliases: "openai/gpt-5", LabelPort: "8000",
+		},
+	}})
+	for id, route := range snapshot.Routes {
+		route.URL, route.URLString = parsed, parsed.String()
+		snapshot.Routes[id] = route
+	}
+	store.Store(snapshot)
+	source := modelMetadataSourceFunc(func(_ context.Context, backend *url.URL, id string) map[string]any {
+		if backend.String() != parsed.String() || id != "canonical-model" {
+			t.Fatalf("metadata lookup backend=%v id=%q", backend, id)
+		}
+		return map[string]any{
+			"id": "canonical-model", "reasoning": true,
+			"limit":              map[string]any{"context": float64(32768)},
+			"provider_extension": map[string]any{"nested": "kept"},
+		}
+	})
+	h := Handler{Store: store, ModelMetadata: source}.Routes()
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]map[string]any{}
+	for _, entry := range body.Data {
+		entries[entry["id"].(string)] = entry
+	}
+	for _, id := range []string{"canonical-model", "openai/gpt-5", "tambo/openai/gpt-5"} {
+		entry := entries[id]
+		if entry == nil || entry["reasoning"] != true || entry["object"] != "model" {
+			t.Fatalf("%s metadata = %#v", id, entry)
+		}
+		if entry["limit"].(map[string]any)["context"] != float64(32768) ||
+			entry["provider_extension"].(map[string]any)["nested"] != "kept" {
+			t.Fatalf("%s lost nested metadata: %#v", id, entry)
+		}
 	}
 }
 

@@ -34,6 +34,16 @@ by `/v1/models` in both its raw and `tambo/`-prefixed forms. For example,
 `openai/gpt-5` routes as either `openai/gpt-5` or `tambo/openai/gpt-5`. Both
 forms route to the same container as `tambo.model`.
 
+For `GET /v1/models`, Tambo fetches each unique backend's native model list and
+preserves every field on the canonical model object, including unknown and
+nested extensions. Missing fields are filled recursively from the public
+[models.dev](https://models.dev/) catalog; backend values always win. Every
+alias is emitted as a separate model by copying that fully enriched canonical
+object and changing only its `id`. Backend catalogs are cached in memory for 10
+minutes and models.dev for 24 hours. Either source may fail without failing
+discovery: Tambo uses its last-known-good value and ultimately falls back to the
+minimal Docker-label model object.
+
 When a request uses a raw or prefixed alias, Tambo rewrites the model in the
 forwarded body to the canonical `tambo.model` value, so backends only need to
 serve their canonical model name. The rewrite covers top-level JSON `model`

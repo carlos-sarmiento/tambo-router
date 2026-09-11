@@ -13,6 +13,7 @@ import (
 	"github.com/carlos-sarmiento/tambo-router/internal/auth"
 	"github.com/carlos-sarmiento/tambo-router/internal/config"
 	dockerdiscovery "github.com/carlos-sarmiento/tambo-router/internal/docker"
+	"github.com/carlos-sarmiento/tambo-router/internal/modelmetadata"
 	"github.com/carlos-sarmiento/tambo-router/internal/proxy"
 	"github.com/carlos-sarmiento/tambo-router/internal/router"
 )
@@ -49,10 +50,11 @@ func main() {
 
 	px := proxy.New(cfg.UpstreamTimeout, cfg.Retries, cfg.RetryBackoff, logger)
 	handler := router.Handler{
-		Store:  store,
-		Proxy:  px,
-		Auth:   auth.Middleware{Token: cfg.BearerToken},
-		Logger: logger,
+		Store:         store,
+		Proxy:         px,
+		Auth:          auth.Middleware{Token: cfg.BearerToken},
+		Logger:        logger,
+		ModelMetadata: modelmetadata.New(logger),
 		RequestLog: router.RequestLogOptions{
 			Enabled:                 cfg.RequestLogging,
 			IncludeBody:             cfg.RequestLoggingBodies,

@@ -1,12 +1,15 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/carlos-sarmiento/tambo-router/internal/auth"
 	"github.com/carlos-sarmiento/tambo-router/internal/openai"
@@ -14,11 +17,16 @@ import (
 )
 
 type Handler struct {
-	Store      *Store
-	Proxy      *proxy.Proxy
-	Auth       auth.Middleware
-	Logger     *slog.Logger
-	RequestLog RequestLogOptions
+	Store         *Store
+	Proxy         *proxy.Proxy
+	Auth          auth.Middleware
+	Logger        *slog.Logger
+	RequestLog    RequestLogOptions
+	ModelMetadata ModelMetadataSource
+}
+
+type ModelMetadataSource interface {
+	ModelMetadata(context.Context, *url.URL, string) map[string]any
 }
 
 func (h Handler) Routes() http.Handler {
@@ -88,18 +96,35 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h Handler) handleModels(w http.ResponseWriter, _ *http.Request) {
-	type model struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		Created int64  `json:"created"`
-		OwnedBy string `json:"owned_by"`
-	}
+func (h Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 	models := h.Store.Models()
-	data := make([]model, 0, len(models))
-	for _, route := range models {
-		data = append(data, model{ID: route.Model, Object: "model", Created: 0, OwnedBy: "docker:" + route.Container})
+	data := make([]map[string]any, len(models))
+	var wg sync.WaitGroup
+	for i, route := range models {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var entry map[string]any
+			if h.ModelMetadata != nil {
+				entry = h.ModelMetadata.ModelMetadata(r.Context(), route.URL, route.TargetModel)
+			}
+			if entry == nil {
+				entry = map[string]any{}
+			}
+			entry["id"] = route.Model
+			if _, ok := entry["object"]; !ok {
+				entry["object"] = "model"
+			}
+			if _, ok := entry["created"]; !ok {
+				entry["created"] = int64(0)
+			}
+			if _, ok := entry["owned_by"]; !ok {
+				entry["owned_by"] = "docker:" + route.Container
+			}
+			data[i] = entry
+		}()
 	}
+	wg.Wait()
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
