@@ -63,36 +63,26 @@ func parseToolCall(value string) (*bool, error) {
 	}
 }
 
-// fillModelType adds label-derived modalities and tool_call to a /v1/models
-// entry only where the backend and models.dev left them missing. A null value
-// counts as missing; any other value, including an empty list, is kept.
-func fillModelType(entry map[string]any, route Route) {
-	if missing(entry, "tool_call") && route.ToolCall != nil {
+// applyModelType writes label-derived modalities and tool_call over a
+// /v1/models entry. Labels are only set where the backend and models.dev are
+// missing or wrong, so a defined label replaces the source value for its own
+// field; an unset label leaves the source value, including null, untouched.
+func applyModelType(entry map[string]any, route Route) {
+	if route.ToolCall != nil {
 		entry["tool_call"] = *route.ToolCall
 	}
 	if len(route.InputModalities) == 0 && len(route.OutputModalities) == 0 {
 		return
 	}
-	var modalities map[string]any
-	if missing(entry, "modalities") {
+	modalities, ok := entry["modalities"].(map[string]any)
+	if !ok {
 		modalities = map[string]any{}
-	} else if existing, ok := entry["modalities"].(map[string]any); ok {
-		modalities = existing
-	} else {
-		return
 	}
-	if missing(modalities, "input") && len(route.InputModalities) > 0 {
+	if len(route.InputModalities) > 0 {
 		modalities["input"] = append([]string(nil), route.InputModalities...)
 	}
-	if missing(modalities, "output") && len(route.OutputModalities) > 0 {
+	if len(route.OutputModalities) > 0 {
 		modalities["output"] = append([]string(nil), route.OutputModalities...)
 	}
-	if len(modalities) > 0 {
-		entry["modalities"] = modalities
-	}
-}
-
-func missing(entry map[string]any, key string) bool {
-	value, ok := entry[key]
-	return !ok || value == nil
+	entry["modalities"] = modalities
 }

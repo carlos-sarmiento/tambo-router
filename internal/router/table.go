@@ -19,8 +19,8 @@ const (
 	LabelDropHeaders = "tambo.drop_headers"
 	LabelDropJSON    = "tambo.drop_json_paths"
 	LabelMapJSON     = "tambo.map_json_values"
-	// Model-type labels only fill /v1/models metadata the backend and
-	// models.dev leave missing; see model_type.go.
+	// Defined model-type labels override /v1/models metadata from the
+	// backend and models.dev; see model_type.go.
 	LabelInputModalities  = "tambo.input_modalities"
 	LabelOutputModalities = "tambo.output_modalities"
 	LabelToolCall         = "tambo.tool_call"

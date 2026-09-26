@@ -111,7 +111,7 @@ func (h Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 			if entry == nil {
 				entry = map[string]any{}
 			}
-			fillModelType(entry, route)
+			applyModelType(entry, route)
 			entry["id"] = route.Model
 			if _, ok := entry["object"]; !ok {
 				entry["object"] = "model"

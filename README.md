@@ -56,16 +56,20 @@ transcription, upscaler, or embedding models:
   Whitespace, case, duplicates, and empty entries are ignored.
 - `tambo.tool_call` is `true` or `false`.
 
-They are the last source for these fields: the backend's own model object is
-used first, then models.dev, and a label only fills `modalities.input`,
-`modalities.output`, or `tool_call` when both sources leave it missing or
-`null`. A label never replaces a value either source provided, so when the
-backend reports only `modalities.input`, the label fills just
-`modalities.output`. Every alias carries the same filled values as the
-canonical model, and `/health/downstreams` reports the parsed labels on each
-route as `input_modalities`, `output_modalities`, and `tool_call`. An invalid
-model-type label is ignored with a discovery warning; unlike the request
-labels below, it does not make the container unroutable.
+The backend's own model object is used first, then models.dev, and a defined
+model-type label overrides both for its own field. These labels are meant for
+models whose metadata is missing or wrong upstream, so a set label is treated as
+a deliberate correction: `tambo.tool_call` replaces `tool_call`,
+`tambo.input_modalities` replaces `modalities.input`, and
+`tambo.output_modalities` replaces `modalities.output`. When only one modality
+label is set, the other side keeps its source value; a missing, `null`, or
+non-object `modalities` is rebuilt from the labels. Unset labels change nothing,
+so the source values, including `null`, pass through untouched. Every alias
+carries the same values as the canonical model, and `/health/downstreams`
+reports the parsed labels on each route as `input_modalities`,
+`output_modalities`, and `tool_call`. An invalid model-type label is ignored
+with a discovery warning; unlike the request labels below, it does not make the
+container unroutable.
 
 When a request uses a raw or prefixed alias, Tambo rewrites the model in the
 forwarded body to the canonical `tambo.model` value, so backends only need to

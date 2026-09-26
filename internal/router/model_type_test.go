@@ -95,7 +95,7 @@ func TestBuildSnapshotInvalidModelTypeLabelsWarnButStayRoutable(t *testing.T) {
 	}
 }
 
-func TestFillModelTypePrecedence(t *testing.T) {
+func TestApplyModelTypePrecedence(t *testing.T) {
 	yes, no := true, false
 	route := Route{InputModalities: []string{"text", "image"}, OutputModalities: []string{"text"}, ToolCall: &yes}
 	tests := []struct {
@@ -105,7 +105,7 @@ func TestFillModelTypePrecedence(t *testing.T) {
 		want  map[string]any
 	}{
 		{
-			name:  "labels fill when sources lack fields",
+			name:  "labels build fields sources lack",
 			route: route,
 			entry: map[string]any{},
 			want: map[string]any{
@@ -114,57 +114,63 @@ func TestFillModelTypePrecedence(t *testing.T) {
 			},
 		},
 		{
-			name:  "source values win",
+			name:  "defined labels override source values",
 			route: route,
 			entry: map[string]any{
 				"tool_call":  false,
-				"modalities": map[string]any{"input": []any{"audio"}, "output": []any{"embedding"}},
+				"modalities": map[string]any{"input": []any{"audio"}, "output": []any{"embedding"}, "extra": "kept"},
 			},
-			want: map[string]any{
-				"tool_call":  false,
-				"modalities": map[string]any{"input": []any{"audio"}, "output": []any{"embedding"}},
-			},
-		},
-		{
-			name:  "partial modalities filled per side",
-			route: route,
-			entry: map[string]any{"modalities": map[string]any{"input": []any{"audio"}}},
 			want: map[string]any{
 				"tool_call":  true,
-				"modalities": map[string]any{"input": []any{"audio"}, "output": []any{"text"}},
+				"modalities": map[string]any{"input": []any{"text", "image"}, "output": []any{"text"}, "extra": "kept"},
 			},
 		},
 		{
-			name:  "null counts as missing, empty list does not",
-			route: route,
-			entry: map[string]any{"tool_call": nil, "modalities": map[string]any{"input": []any{}, "output": nil}},
+			name:  "one modality label keeps the other source side",
+			route: Route{OutputModalities: []string{"embedding"}},
+			entry: map[string]any{
+				"tool_call":  true,
+				"modalities": map[string]any{"input": []any{"text"}, "output": []any{"text"}},
+			},
 			want: map[string]any{
 				"tool_call":  true,
-				"modalities": map[string]any{"input": []any{}, "output": []any{"text"}},
+				"modalities": map[string]any{"input": []any{"text"}, "output": []any{"embedding"}},
 			},
 		},
 		{
-			name:  "unrecognized modalities shape is kept",
-			route: route,
-			entry: map[string]any{"modalities": "text"},
-			want:  map[string]any{"tool_call": true, "modalities": "text"},
+			name:  "null modalities are built",
+			route: Route{InputModalities: []string{"image"}},
+			entry: map[string]any{"modalities": nil},
+			want:  map[string]any{"modalities": map[string]any{"input": []any{"image"}}},
 		},
 		{
-			name:  "one label side only",
+			name:  "non-map modalities are replaced when a label is set",
 			route: Route{OutputModalities: []string{"image"}, ToolCall: &no},
-			entry: map[string]any{},
+			entry: map[string]any{"modalities": "text", "tool_call": nil},
 			want:  map[string]any{"tool_call": false, "modalities": map[string]any{"output": []any{"image"}}},
 		},
 		{
-			name:  "no labels adds nothing",
+			name:  "tool_call label alone leaves modalities untouched",
+			route: Route{ToolCall: &no},
+			entry: map[string]any{"tool_call": true, "modalities": "text"},
+			want:  map[string]any{"tool_call": false, "modalities": "text"},
+		},
+		{
+			name:  "no labels leave source values untouched, including null",
 			route: Route{},
-			entry: map[string]any{"owned_by": "vllm"},
-			want:  map[string]any{"owned_by": "vllm"},
+			entry: map[string]any{
+				"owned_by": "vllm", "tool_call": nil,
+				"modalities": map[string]any{"input": []any{}, "output": nil},
+			},
+			want: map[string]any{
+				"owned_by": "vllm", "tool_call": nil,
+				"modalities": map[string]any{"input": []any{}, "output": nil},
+			},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			fillModelType(tc.entry, tc.route)
+			applyModelType(tc.entry, tc.route)
 			if got, want := roundTrip(t, tc.entry), roundTrip(t, tc.want); !reflect.DeepEqual(got, want) {
 				t.Fatalf("entry = %#v, want %#v", got, want)
 			}
@@ -172,20 +178,24 @@ func TestFillModelTypePrecedence(t *testing.T) {
 	}
 }
 
-// TestModelsEndpointLabelsFillAfterBackendAndModelsDev drives /v1/models
-// through the real metadata catalog: backend first, models.dev second, labels
-// last, with every alias of the container carrying the same result.
-func TestModelsEndpointLabelsFillAfterBackendAndModelsDev(t *testing.T) {
+// TestModelsEndpointLabelsOverrideBackendAndModelsDev drives /v1/models
+// through the real metadata catalog: backend first, models.dev second, and
+// defined labels last, with every alias of the container carrying the result.
+func TestModelsEndpointLabelsOverrideBackendAndModelsDev(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
 			fmt.Fprint(w, `{"data":[
-				{"id":"known","owned_by":"vllm"},
+				{"id":"corrected","owned_by":"vllm"},
 				{"id":"partial","owned_by":"vllm","modalities":{"input":["text","image"]}},
-				{"id":"local","owned_by":"local-engine"}
+				{"id":"local","owned_by":"local-engine"},
+				{"id":"untouched","owned_by":"vllm","tool_call":null}
 			]}`)
 		case "/catalog":
-			fmt.Fprint(w, `{"test":{"models":{"known":{"id":"known","tool_call":false,"modalities":{"input":["text"],"output":["embedding"]}}}}}`)
+			fmt.Fprint(w, `{"test":{"models":{
+				"corrected":{"id":"corrected","tool_call":true,"modalities":{"input":["text"],"output":["text"]}},
+				"untouched":{"id":"untouched","tool_call":true,"modalities":{"input":["text"],"output":["text"]}}
+			}}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -196,13 +206,16 @@ func TestModelsEndpointLabelsFillAfterBackendAndModelsDev(t *testing.T) {
 	catalog.Client = server.Client()
 	catalog.ModelsDevURL = server.URL + "/catalog"
 
-	labels := map[string]string{
-		LabelInputModalities: "text,audio", LabelOutputModalities: "text", LabelToolCall: "true",
+	labels := map[string]map[string]string{
+		"corrected": {LabelOutputModalities: "embedding", LabelToolCall: "false"},
+		"partial":   {LabelOutputModalities: "text", LabelToolCall: "true"},
+		"local":     {LabelInputModalities: "text,audio", LabelOutputModalities: "text", LabelToolCall: "true"},
+		"untouched": {},
 	}
 	var containers []Container
-	for _, model := range []string{"known", "partial", "local"} {
+	for model, extra := range labels {
 		containerLabels := map[string]string{LabelEnabled: "true", LabelModel: model, LabelAliases: model + "-alias", LabelPort: "8000"}
-		for key, value := range labels {
+		for key, value := range extra {
 			containerLabels[key] = value
 		}
 		containers = append(containers, Container{Name: model, Labels: containerLabels})
@@ -231,15 +244,19 @@ func TestModelsEndpointLabelsFillAfterBackendAndModelsDev(t *testing.T) {
 		entries[entry["id"].(string)] = entry
 	}
 	want := map[string]map[string]any{
-		// models.dev supplies both fields, so the labels are ignored.
-		"known": {"tool_call": false, "modalities": map[string]any{"input": []any{"text"}, "output": []any{"embedding"}}},
-		// The backend supplies input only; the labels fill output and tool_call.
+		// models.dev says text/true; the labels correct output and tool_call
+		// and keep models.dev's input side.
+		"corrected": {"tool_call": false, "modalities": map[string]any{"input": []any{"text"}, "output": []any{"embedding"}}},
+		// The backend supplies input only; the labels add output and tool_call.
 		"partial": {"tool_call": true, "modalities": map[string]any{"input": []any{"text", "image"}, "output": []any{"text"}}},
-		// Neither source knows the local name; the labels fill everything.
+		// Neither source knows the local name; the labels supply everything.
 		"local": {"tool_call": true, "modalities": map[string]any{"input": []any{"text", "audio"}, "output": []any{"text"}}},
+		// No labels: the backend's null tool_call and models.dev's modalities
+		// pass through unchanged.
+		"untouched": {"tool_call": nil, "modalities": map[string]any{"input": []any{"text"}, "output": []any{"text"}}},
 	}
-	if len(entries) != 9 {
-		t.Fatalf("expected 9 entries, got %d: %s", len(entries), rr.Body.String())
+	if len(entries) != 3*len(want) {
+		t.Fatalf("expected %d entries, got %d: %s", 3*len(want), len(entries), rr.Body.String())
 	}
 	for model, fields := range want {
 		for _, id := range []string{model, model + "-alias", "tambo/" + model + "-alias"} {
@@ -248,8 +265,9 @@ func TestModelsEndpointLabelsFillAfterBackendAndModelsDev(t *testing.T) {
 				t.Fatalf("missing entry %q", id)
 			}
 			for key, value := range fields {
-				if !reflect.DeepEqual(entry[key], value) {
-					t.Fatalf("%s %s = %#v, want %#v", id, key, entry[key], value)
+				got, ok := entry[key]
+				if !ok || !reflect.DeepEqual(got, value) {
+					t.Fatalf("%s %s = %#v (present=%v), want %#v", id, key, got, ok, value)
 				}
 			}
 		}
