@@ -26,6 +26,9 @@ labels:
   tambo.drop_headers: "X-Internal-Token,X-Trace-Metadata"
   tambo.drop_json_paths: "metadata.internal,messages[*].internal"
   tambo.map_json_values: "reasoning.effort:high=xhigh"
+  tambo.input_modalities: "text,image"
+  tambo.output_modalities: "text"
+  tambo.tool_call: "true"
 ```
 
 `tambo.aliases` is optional. Its value is a comma-separated list; whitespace
@@ -43,6 +46,26 @@ object and changing only its `id`. Backend catalogs are cached in memory for 10
 minutes and models.dev for 24 hours. Either source may fail without failing
 discovery: Tambo uses its last-known-good value and ultimately falls back to the
 minimal Docker-label model object.
+
+The three model-type labels are optional and describe the model for
+`/v1/models` clients that must tell chat models from image, OCR,
+transcription, upscaler, or embedding models:
+
+- `tambo.input_modalities` and `tambo.output_modalities` are comma-separated
+  lists drawn from `text`, `image`, `audio`, `video`, `pdf`, and `embedding`.
+  Whitespace, case, duplicates, and empty entries are ignored.
+- `tambo.tool_call` is `true` or `false`.
+
+They are the last source for these fields: the backend's own model object is
+used first, then models.dev, and a label only fills `modalities.input`,
+`modalities.output`, or `tool_call` when both sources leave it missing or
+`null`. A label never replaces a value either source provided, so when the
+backend reports only `modalities.input`, the label fills just
+`modalities.output`. Every alias carries the same filled values as the
+canonical model, and `/health/downstreams` reports the parsed labels on each
+route as `input_modalities`, `output_modalities`, and `tool_call`. An invalid
+model-type label is ignored with a discovery warning; unlike the request
+labels below, it does not make the container unroutable.
 
 When a request uses a raw or prefixed alias, Tambo rewrites the model in the
 forwarded body to the canonical `tambo.model` value, so backends only need to

@@ -19,7 +19,12 @@ const (
 	LabelDropHeaders = "tambo.drop_headers"
 	LabelDropJSON    = "tambo.drop_json_paths"
 	LabelMapJSON     = "tambo.map_json_values"
-	modelAliasPrefix = "tambo/"
+	// Model-type labels only fill /v1/models metadata the backend and
+	// models.dev leave missing; see model_type.go.
+	LabelInputModalities  = "tambo.input_modalities"
+	LabelOutputModalities = "tambo.output_modalities"
+	LabelToolCall         = "tambo.tool_call"
+	modelAliasPrefix      = "tambo/"
 )
 
 type Container struct {
@@ -30,16 +35,20 @@ type Container struct {
 }
 
 type Route struct {
-	Model       string   `json:"model"`
-	TargetModel string   `json:"target_model,omitempty"`
-	Container   string   `json:"container"`
-	URL         *url.URL `json:"-"`
-	URLString   string   `json:"url"`
-	Healthy     bool     `json:"healthy"`
-	Conflict    bool     `json:"conflict"`
+	Model       string         `json:"model"`
+	TargetModel string         `json:"target_model,omitempty"`
+	Container   string         `json:"container"`
+	URL         *url.URL       `json:"-"`
+	URLString   string         `json:"url"`
+	Healthy     bool           `json:"healthy"`
+	Conflict    bool           `json:"conflict"`
 	DropHeaders []string       `json:"drop_headers,omitempty"`
 	DropJSON    []string       `json:"drop_json_paths,omitempty"`
 	MapJSON     []JSONValueMap `json:"map_json_values,omitempty"`
+
+	InputModalities  []string `json:"input_modalities,omitempty"`
+	OutputModalities []string `json:"output_modalities,omitempty"`
+	ToolCall         *bool    `json:"tool_call,omitempty"`
 }
 
 type Conflict struct {
@@ -153,6 +162,10 @@ func BuildSnapshot(containers []Container) Snapshot {
 			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid %s: %v", LabelMapJSON, err)})
 			continue
 		}
+		modelType, typeWarnings := parseModelType(labels)
+		for _, message := range typeWarnings {
+			warnings = append(warnings, Warning{Container: name, Message: message})
+		}
 		models := []string{model}
 		seenAliases := map[string]struct{}{model: {}}
 		for _, alias := range parseAliases(labels[LabelAliases]) {
@@ -172,6 +185,8 @@ func BuildSnapshot(containers []Container) Snapshot {
 				Model: routeModel, TargetModel: model, Container: name,
 				URL: upstream, URLString: upstream.String(), Healthy: true,
 				DropHeaders: dropHeaders, DropJSON: dropJSON, MapJSON: mapJSON,
+				InputModalities: modelType.InputModalities, OutputModalities: modelType.OutputModalities,
+				ToolCall: modelType.ToolCall,
 			}
 			candidates[routeModel] = append(candidates[routeModel], route)
 		}
