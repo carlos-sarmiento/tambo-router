@@ -26,6 +26,7 @@ func TestBuildSnapshotParsesModelTypeLabelsForEveryRoute(t *testing.T) {
 		LabelInputModalities:  " Text, image, ,text",
 		LabelOutputModalities: "text",
 		LabelToolCall:         " TRUE ",
+		LabelReasoningEffort:  " Off, LOW, none,medium,xhigh,low ",
 	})}})
 	if len(snapshot.Warnings) != 0 {
 		t.Fatalf("unexpected warnings: %#v", snapshot.Warnings)
@@ -44,6 +45,9 @@ func TestBuildSnapshotParsesModelTypeLabelsForEveryRoute(t *testing.T) {
 		if route.ToolCall == nil || !*route.ToolCall {
 			t.Fatalf("%s tool_call = %v", model, route.ToolCall)
 		}
+		if !reflect.DeepEqual(route.ReasoningEffort, []string{"none", "low", "medium", "xhigh"}) {
+			t.Fatalf("%s reasoning_effort = %#v", model, route.ReasoningEffort)
+		}
 	}
 
 	falseSnapshot := BuildSnapshot([]Container{{Name: "backend", Labels: typedLabels(map[string]string{LabelToolCall: "false"})}})
@@ -54,10 +58,10 @@ func TestBuildSnapshotParsesModelTypeLabelsForEveryRoute(t *testing.T) {
 
 func TestBuildSnapshotModelTypeLabelsAreOptional(t *testing.T) {
 	snapshot := BuildSnapshot([]Container{{Name: "backend", Labels: typedLabels(map[string]string{
-		LabelInputModalities: " , ", LabelToolCall: " ",
+		LabelInputModalities: " , ", LabelToolCall: " ", LabelReasoningEffort: " , ",
 	})}})
 	route := snapshot.Routes["m"]
-	if len(snapshot.Warnings) != 0 || route.InputModalities != nil || route.OutputModalities != nil || route.ToolCall != nil {
+	if len(snapshot.Warnings) != 0 || route.InputModalities != nil || route.OutputModalities != nil || route.ToolCall != nil || route.ReasoningEffort != nil {
 		t.Fatalf("blank labels should be unset: %#v warnings=%#v", route, snapshot.Warnings)
 	}
 }
@@ -67,8 +71,9 @@ func TestBuildSnapshotInvalidModelTypeLabelsWarnButStayRoutable(t *testing.T) {
 		LabelInputModalities:  "text,hologram",
 		LabelOutputModalities: "image",
 		LabelToolCall:         "yes",
+		LabelReasoningEffort:  "low,typo",
 	})}})
-	if len(snapshot.Warnings) != 2 {
+	if len(snapshot.Warnings) != 3 {
 		t.Fatalf("expected one warning per invalid label, got %#v", snapshot.Warnings)
 	}
 	for _, warning := range snapshot.Warnings {
@@ -76,9 +81,14 @@ func TestBuildSnapshotInvalidModelTypeLabelsWarnButStayRoutable(t *testing.T) {
 			t.Fatalf("warning lacks container: %#v", warning)
 		}
 	}
-	joined := snapshot.Warnings[0].Message + "\n" + snapshot.Warnings[1].Message
+	var messages []string
+	for _, warning := range snapshot.Warnings {
+		messages = append(messages, warning.Message)
+	}
+	joined := strings.Join(messages, "\n")
 	if !strings.Contains(joined, LabelInputModalities) || !strings.Contains(joined, `"hologram"`) ||
-		!strings.Contains(joined, LabelToolCall) || !strings.Contains(joined, `"yes"`) {
+		!strings.Contains(joined, LabelToolCall) || !strings.Contains(joined, `"yes"`) ||
+		!strings.Contains(joined, LabelReasoningEffort) || !strings.Contains(joined, `"typo"`) {
 		t.Fatalf("unexpected warning messages: %s", joined)
 	}
 	for _, model := range []string{"m", "a", "tambo/a"} {
@@ -86,7 +96,7 @@ func TestBuildSnapshotInvalidModelTypeLabelsWarnButStayRoutable(t *testing.T) {
 		if !ok {
 			t.Fatalf("invalid metadata label dropped route %q", model)
 		}
-		if route.InputModalities != nil || route.ToolCall != nil {
+		if route.InputModalities != nil || route.ToolCall != nil || route.ReasoningEffort != nil {
 			t.Fatalf("invalid labels should be ignored: %#v", route)
 		}
 		if got := strings.Join(route.OutputModalities, ","); got != "image" {
@@ -186,7 +196,7 @@ func TestModelsEndpointLabelsOverrideBackendAndModelsDev(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/models":
 			fmt.Fprint(w, `{"data":[
-				{"id":"corrected","owned_by":"vllm"},
+				{"id":"corrected","owned_by":"vllm","reasoning":false,"reasoning_options":[{"type":"toggle"}]},
 				{"id":"partial","owned_by":"vllm","modalities":{"input":["text","image"]}},
 				{"id":"local","owned_by":"local-engine"},
 				{"id":"untouched","owned_by":"vllm","tool_call":null}
@@ -194,7 +204,9 @@ func TestModelsEndpointLabelsOverrideBackendAndModelsDev(t *testing.T) {
 		case "/catalog":
 			fmt.Fprint(w, `{"test":{"models":{
 				"corrected":{"id":"corrected","tool_call":true,"modalities":{"input":["text"],"output":["text"]}},
-				"untouched":{"id":"untouched","tool_call":true,"modalities":{"input":["text"],"output":["text"]}}
+				"untouched":{"id":"untouched","tool_call":true,"modalities":{"input":["text"],"output":["text"]},"reasoning":true,"reasoning_options":[{"type":"effort","values":["high"]}]},
+				"partial":{"id":"partial","reasoning":true,"reasoning_options":[{"type":"toggle"}]},
+				"local":{"id":"local","reasoning":true,"reasoning_options":[{"type":"effort","values":["high"]}]}
 			}}}`)
 		default:
 			http.NotFound(w, r)
@@ -207,9 +219,9 @@ func TestModelsEndpointLabelsOverrideBackendAndModelsDev(t *testing.T) {
 	catalog.ModelsDevURL = server.URL + "/catalog"
 
 	labels := map[string]map[string]string{
-		"corrected": {LabelOutputModalities: "embedding", LabelToolCall: "false"},
-		"partial":   {LabelOutputModalities: "text", LabelToolCall: "true"},
-		"local":     {LabelInputModalities: "text,audio", LabelOutputModalities: "text", LabelToolCall: "true"},
+		"corrected": {LabelOutputModalities: "embedding", LabelToolCall: "false", LabelReasoningEffort: "off,low,medium,xhigh"},
+		"partial":   {LabelOutputModalities: "text", LabelToolCall: "true", LabelReasoningEffort: "none"},
+		"local":     {LabelInputModalities: "text,audio", LabelOutputModalities: "text", LabelToolCall: "true", LabelReasoningEffort: "low,medium"},
 		"untouched": {},
 	}
 	var containers []Container
@@ -246,14 +258,33 @@ func TestModelsEndpointLabelsOverrideBackendAndModelsDev(t *testing.T) {
 	want := map[string]map[string]any{
 		// models.dev says text/true; the labels correct output and tool_call
 		// and keep models.dev's input side.
-		"corrected": {"tool_call": false, "modalities": map[string]any{"input": []any{"text"}, "output": []any{"embedding"}}},
+		"corrected": {
+			"tool_call":         false,
+			"modalities":        map[string]any{"input": []any{"text"}, "output": []any{"embedding"}},
+			"reasoning":         true,
+			"reasoning_options": []any{map[string]any{"type": "effort", "values": []any{"none", "low", "medium", "xhigh"}}},
+		},
 		// The backend supplies input only; the labels add output and tool_call.
-		"partial": {"tool_call": true, "modalities": map[string]any{"input": []any{"text", "image"}, "output": []any{"text"}}},
+		"partial": {
+			"tool_call":  true,
+			"modalities": map[string]any{"input": []any{"text", "image"}, "output": []any{"text"}},
+			"reasoning":  false,
+		},
 		// Neither source knows the local name; the labels supply everything.
-		"local": {"tool_call": true, "modalities": map[string]any{"input": []any{"text", "audio"}, "output": []any{"text"}}},
+		"local": {
+			"tool_call":         true,
+			"modalities":        map[string]any{"input": []any{"text", "audio"}, "output": []any{"text"}},
+			"reasoning":         true,
+			"reasoning_options": []any{map[string]any{"type": "effort", "values": []any{"low", "medium"}}},
+		},
 		// No labels: the backend's null tool_call and models.dev's modalities
 		// pass through unchanged.
-		"untouched": {"tool_call": nil, "modalities": map[string]any{"input": []any{"text"}, "output": []any{"text"}}},
+		"untouched": {
+			"tool_call":         nil,
+			"modalities":        map[string]any{"input": []any{"text"}, "output": []any{"text"}},
+			"reasoning":         true,
+			"reasoning_options": []any{map[string]any{"type": "effort", "values": []any{"high"}}},
+		},
 	}
 	if len(entries) != 3*len(want) {
 		t.Fatalf("expected %d entries, got %d: %s", 3*len(want), len(entries), rr.Body.String())
@@ -270,6 +301,11 @@ func TestModelsEndpointLabelsOverrideBackendAndModelsDev(t *testing.T) {
 					t.Fatalf("%s %s = %#v (present=%v), want %#v", id, key, got, ok, value)
 				}
 			}
+			if model == "partial" {
+				if _, ok := entry["reasoning_options"]; ok {
+					t.Fatalf("%s disabled reasoning kept upstream options: %#v", id, entry)
+				}
+			}
 		}
 	}
 }
@@ -277,7 +313,7 @@ func TestModelsEndpointLabelsOverrideBackendAndModelsDev(t *testing.T) {
 func TestDownstreamsReportsModelTypeLabels(t *testing.T) {
 	store := NewStore()
 	store.Store(BuildSnapshot([]Container{{Name: "backend", Labels: typedLabels(map[string]string{
-		LabelInputModalities: "image", LabelOutputModalities: "image", LabelToolCall: "false",
+		LabelInputModalities: "image", LabelOutputModalities: "image", LabelToolCall: "false", LabelReasoningEffort: "off,low",
 	})}}))
 	rr := httptest.NewRecorder()
 	Handler{Store: store}.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/health/downstreams", nil))
@@ -292,7 +328,8 @@ func TestDownstreamsReportsModelTypeLabels(t *testing.T) {
 	}
 	for _, route := range body.Routes {
 		if !reflect.DeepEqual(route["input_modalities"], []any{"image"}) ||
-			!reflect.DeepEqual(route["output_modalities"], []any{"image"}) || route["tool_call"] != false {
+			!reflect.DeepEqual(route["output_modalities"], []any{"image"}) || route["tool_call"] != false ||
+			!reflect.DeepEqual(route["reasoning_effort"], []any{"none", "low"}) {
 			t.Fatalf("route lacks model-type labels: %#v", route)
 		}
 	}

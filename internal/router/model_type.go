@@ -14,6 +14,7 @@ type modelType struct {
 	InputModalities  []string
 	OutputModalities []string
 	ToolCall         *bool
+	ReasoningEffort  []string
 }
 
 // parseModelType reads the optional model-type labels. They only describe
@@ -32,7 +33,32 @@ func parseModelType(labels map[string]string) (modelType, []string) {
 	if parsed.ToolCall, err = parseToolCall(labels[LabelToolCall]); err != nil {
 		warnings = append(warnings, fmt.Sprintf("invalid %s ignored: %v", LabelToolCall, err))
 	}
+	if parsed.ReasoningEffort, err = parseReasoningEffort(labels[LabelReasoningEffort]); err != nil {
+		warnings = append(warnings, fmt.Sprintf("invalid %s ignored: %v", LabelReasoningEffort, err))
+	}
 	return parsed, warnings
+}
+
+// Disabled reasoning is advertised as none; off is a label spelling alias.
+func parseReasoningEffort(value string) ([]string, error) {
+	efforts := parseCommaSeparated(value, func(token string) string {
+		token = strings.ToLower(token)
+		if token == "off" {
+			return "none"
+		}
+		return token
+	})
+	for _, effort := range efforts {
+		switch effort {
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "default":
+		default:
+			return nil, fmt.Errorf("%q is not one of none (or off), minimal, low, medium, high, xhigh, max, default", effort)
+		}
+	}
+	if len(efforts) == 0 {
+		return nil, nil
+	}
+	return efforts, nil
 }
 
 func parseModalities(value string) ([]string, error) {
@@ -63,11 +89,27 @@ func parseToolCall(value string) (*bool, error) {
 	}
 }
 
-// applyModelType writes label-derived modalities and tool_call over a
+// applyModelType writes label-derived capabilities over a
 // /v1/models entry. Labels are only set where the backend and models.dev are
 // missing or wrong, so a defined label replaces the source value for its own
 // field; an unset label leaves the source value, including null, untouched.
 func applyModelType(entry map[string]any, route Route) {
+	if len(route.ReasoningEffort) > 0 {
+		enabled := false
+		for _, effort := range route.ReasoningEffort {
+			if effort != "none" {
+				enabled = true
+			}
+		}
+		entry["reasoning"] = enabled
+		if enabled {
+			entry["reasoning_options"] = []map[string]any{{
+				"type": "effort", "values": append([]string(nil), route.ReasoningEffort...),
+			}}
+		} else {
+			delete(entry, "reasoning_options")
+		}
+	}
 	if route.ToolCall != nil {
 		entry["tool_call"] = *route.ToolCall
 	}

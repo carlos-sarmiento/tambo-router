@@ -29,6 +29,7 @@ labels:
   tambo.input_modalities: "text,image"
   tambo.output_modalities: "text"
   tambo.tool_call: "true"
+  tambo.reasoning_effort: "none,low,medium,xhigh"
 ```
 
 `tambo.aliases` is optional. Its value is a comma-separated list; whitespace
@@ -47,7 +48,7 @@ minutes and models.dev for 24 hours. Either source may fail without failing
 discovery: Tambo uses its last-known-good value and ultimately falls back to the
 minimal Docker-label model object.
 
-The three model-type labels are optional and describe the model for
+The model-type labels are optional and describe the model for
 `/v1/models` clients that must tell chat models from image, OCR,
 transcription, upscaler, or embedding models:
 
@@ -55,21 +56,33 @@ transcription, upscaler, or embedding models:
   lists drawn from `text`, `image`, `audio`, `video`, `pdf`, and `embedding`.
   Whitespace, case, duplicates, and empty entries are ignored.
 - `tambo.tool_call` is `true` or `false`.
+- `tambo.reasoning_effort` lists supported efforts, separated by commas:
+  `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `default`.
+  Case, whitespace, duplicates, and empty entries are normalized. `off` is
+  accepted as a label synonym for `none`, the advertised disabled value.
+  For example, `none,low,medium,xhigh` publishes `reasoning: true` and
+  `reasoning_options: [{"type":"effort","values":["none","low","medium","xhigh"]}]`.
+  A list containing only `none` (or `off`) sets `reasoning: false` and removes
+  upstream `reasoning_options`. An unset or blank label changes nothing.
+  Only list values the backend actually supports. This metadata label does not
+  rewrite requests or enable reasoning in the backend; use
+  `tambo.map_json_values` separately if request spelling needs translation.
 
 The backend's own model object is used first, then models.dev, and a defined
 model-type label overrides both for its own field. These labels are meant for
 models whose metadata is missing or wrong upstream, so a set label is treated as
 a deliberate correction: `tambo.tool_call` replaces `tool_call`,
 `tambo.input_modalities` replaces `modalities.input`, and
-`tambo.output_modalities` replaces `modalities.output`. When only one modality
+`tambo.output_modalities` replaces `modalities.output`. `tambo.reasoning_effort`
+replaces `reasoning` and `reasoning_options`. When only one modality
 label is set, the other side keeps its source value; a missing, `null`, or
 non-object `modalities` is rebuilt from the labels. Unset labels change nothing,
 so the source values, including `null`, pass through untouched. Every alias
 carries the same values as the canonical model, and `/health/downstreams`
 reports the parsed labels on each route as `input_modalities`,
-`output_modalities`, and `tool_call`. An invalid model-type label is ignored
-with a discovery warning; unlike the request labels below, it does not make the
-container unroutable.
+`output_modalities`, `tool_call`, and `reasoning_effort`. An invalid model-type
+label is ignored with a discovery warning; unlike the request labels below,
+it does not make the container unroutable.
 
 When a request uses a raw or prefixed alias, Tambo rewrites the model in the
 forwarded body to the canonical `tambo.model` value, so backends only need to

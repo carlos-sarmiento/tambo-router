@@ -24,6 +24,7 @@ const (
 	LabelInputModalities  = "tambo.input_modalities"
 	LabelOutputModalities = "tambo.output_modalities"
 	LabelToolCall         = "tambo.tool_call"
+	LabelReasoningEffort  = "tambo.reasoning_effort"
 	modelAliasPrefix      = "tambo/"
 )
 
@@ -49,6 +50,7 @@ type Route struct {
 	InputModalities  []string `json:"input_modalities,omitempty"`
 	OutputModalities []string `json:"output_modalities,omitempty"`
 	ToolCall         *bool    `json:"tool_call,omitempty"`
+	ReasoningEffort  []string `json:"reasoning_effort,omitempty"`
 }
 
 type Conflict struct {
@@ -186,7 +188,7 @@ func BuildSnapshot(containers []Container) Snapshot {
 				URL: upstream, URLString: upstream.String(), Healthy: true,
 				DropHeaders: dropHeaders, DropJSON: dropJSON, MapJSON: mapJSON,
 				InputModalities: modelType.InputModalities, OutputModalities: modelType.OutputModalities,
-				ToolCall: modelType.ToolCall,
+				ToolCall: modelType.ToolCall, ReasoningEffort: modelType.ReasoningEffort,
 			}
 			candidates[routeModel] = append(candidates[routeModel], route)
 		}
