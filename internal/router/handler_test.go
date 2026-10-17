@@ -157,6 +157,9 @@ func TestAliasRequestRewritesModelToCanonical(t *testing.T) {
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 			}
+			if got := rr.Header().Get(proxy.ModelHeader); got != "canonical-model" {
+				t.Fatalf("%s=%q want canonical-model", proxy.ModelHeader, got)
+			}
 			if !tc.wantRewritten {
 				if string(receivedBody) != sentBody {
 					t.Fatalf("canonical request body changed: got %q want %q", receivedBody, sentBody)
@@ -178,6 +181,26 @@ func TestAliasRequestRewritesModelToCanonical(t *testing.T) {
 				t.Fatalf("non-model fields not preserved: %q", receivedBody)
 			}
 		})
+	}
+}
+
+func TestBackendModelHeaderPassesThrough(t *testing.T) {
+	// The deepest hop that knows the model sets the header; Tambo only fills
+	// it in when the backend did not.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(proxy.ModelHeader, "backend-reported")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	h := aliasTestHandler(t, upstream.URL)
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"openai/gpt-5"}`))
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(rr, req)
+
+	if got := rr.Header().Values(proxy.ModelHeader); len(got) != 1 || got[0] != "backend-reported" {
+		t.Fatalf("%s=%q want the backend's value only", proxy.ModelHeader, got)
 	}
 }
 

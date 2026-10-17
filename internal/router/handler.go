@@ -90,9 +90,13 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_filter_failed", "Tambo could not apply the configured JSON path filters: "+err.Error(), "body")
 		return
 	}
+	forwarded := model
+	if route.TargetModel != "" {
+		forwarded = route.TargetModel
+	}
 	h.Proxy.ServeHTTP(w, r, proxy.Upstream{
 		Model: route.Model, Container: route.Container, URL: route.URL, URLString: route.URLString,
-		DropHeaders: route.DropHeaders,
+		DropHeaders: route.DropHeaders, ForwardedModel: forwarded,
 	})
 }
 

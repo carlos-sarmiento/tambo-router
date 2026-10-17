@@ -91,6 +91,12 @@ fields and multipart `model` form fields; rewritten JSON bodies are re-encoded,
 so field order may change while all other values are preserved. Requests that
 already use the canonical model are forwarded byte-for-byte unchanged.
 
+Every proxied response reports the model that served it in `X-Njia-Model`:
+the canonical model Tambo forwarded to, after any alias rewrite. Only the
+deepest hop that knows the model sets this header, so when a backend already
+sends `X-Njia-Model`, Tambo passes the backend's value through unchanged.
+Values that are not printable ASCII are omitted.
+
 Aliases must be unique across all enabled containers. An alias that duplicates
 another alias or canonical `tambo.model` registration is reported as a conflict
 and is not routable.

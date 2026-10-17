@@ -21,7 +21,15 @@ type Upstream struct {
 	URL         *url.URL
 	URLString   string
 	DropHeaders []string
+	// ForwardedModel is the model the request was forwarded with, after
+	// any alias rewrite. It answers ModelHeader when the backend does not.
+	ForwardedModel string
 }
+
+// ModelHeader reports the model that served a request. Only the deepest hop
+// that knows it sets the header; every proxy above passes it through, so a
+// backend's own value always wins over the forwarded model.
+const ModelHeader = "X-Njia-Model"
 
 type Proxy struct {
 	Client          *http.Client
@@ -107,7 +115,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream
 			continue
 		}
 
-		copyResponse(w, resp)
+		copyResponse(w, resp, route.ForwardedModel)
 		cancelAttempt()
 		return
 	}
@@ -159,9 +167,12 @@ func newUpstreamRequest(ctx context.Context, original *http.Request, base *url.U
 	return req, nil
 }
 
-func copyResponse(w http.ResponseWriter, resp *http.Response) {
+func copyResponse(w http.ResponseWriter, resp *http.Response, forwardedModel string) {
 	defer resp.Body.Close()
 	copyHeaderWithoutHopByHop(w.Header(), resp.Header)
+	if resp.Header.Get(ModelHeader) == "" && headerSafe(forwardedModel) {
+		w.Header().Set(ModelHeader, forwardedModel)
+	}
 	w.WriteHeader(resp.StatusCode)
 
 	flusher, canFlush := w.(http.Flusher)
@@ -289,4 +300,18 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// headerSafe rejects a value that is empty or not printable ASCII, so the
+// header is omitted rather than carrying a mangled model name.
+func headerSafe(v string) bool {
+	if v == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
