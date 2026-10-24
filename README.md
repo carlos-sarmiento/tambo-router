@@ -26,6 +26,7 @@ labels:
   tambo.drop_headers: "X-Internal-Token,X-Trace-Metadata"
   tambo.drop_json_paths: "metadata.internal,messages[*].internal"
   tambo.map_json_values: "reasoning.effort:high=xhigh"
+  tambo.set_json_values: "tools[?name=run_code].strict=true"
   tambo.input_modalities: "text,image"
   tambo.output_modalities: "text"
   tambo.tool_call: "true"
@@ -119,14 +120,31 @@ otherwise-supported fields — for example one engine's Responses endpoint accep
 `high`, so `reasoning.effort:high=xhigh` keeps clients that hard-code `high`
 working. Values are mapped before paths are dropped.
 
+`tambo.set_json_values` is also optional and comma-separated. Each entry has
+the form `path=value`, where `value` is a JSON literal: `true`, `false`,
+`null`, a number, or a double-quoted string. The final path segment must name
+a property; it is created or replaced on every object the rest of the path
+reaches, and nothing happens where that parent is absent. For example,
+`tools[?function.name=run_code].function.strict=true` turns on strict tool
+calling for one Chat Completions tool, and `tools[?name=run_code].strict=true`
+does the same for a Responses tool.
+
+All three JSON labels accept the path syntax above plus array filters of the
+form `[?path=value]`, which select the elements whose relative `path` holds
+exactly the string `value` (quote the value if it contains `]`). Filter paths
+name a single value, without wildcards or nested filters, and a label entry
+cannot contain a comma. Tambo applies value mappings first, then drops, then
+assignments, so a field can be dropped from every element and set again on the
+filtered ones.
+
 A configured header or JSON path that is absent from a request is a no-op, as
 is a value mapping whose path is missing or holds a different value. Routes
-without these labels are forwarded unchanged. JSON path filtering and value
-mapping do not apply to multipart request bodies. When at least one JSON path
-matches, the body is re-encoded after applying the change.
+without these labels are forwarded unchanged. JSON path filtering, value
+mapping, and value assignment do not apply to multipart request bodies. When at
+least one JSON path matches, the body is re-encoded after applying the change.
 
-Invalid header names, unsupported JSON path syntax, or malformed value-map
-entries make the container unroutable and surface a warning through discovery
+Invalid header names, unsupported JSON path syntax, or malformed value-map or
+value-set entries make the container unroutable and surface a warning through discovery
 logs and downstream health.
 
 Tambo builds upstream URLs as:

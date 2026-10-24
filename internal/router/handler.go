@@ -90,6 +90,11 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_filter_failed", "Tambo could not apply the configured JSON path filters: "+err.Error(), "body")
 		return
 	}
+	if err := SetJSONValues(r, route.SetJSON); err != nil {
+		h.log().Error("request JSON value assignment failed", "path", r.URL.Path, "model", model, "error", err)
+		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_set_failed", "Tambo could not apply the configured JSON value assignments: "+err.Error(), "body")
+		return
+	}
 	forwarded := model
 	if route.TargetModel != "" {
 		forwarded = route.TargetModel

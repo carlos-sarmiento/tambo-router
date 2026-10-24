@@ -17,6 +17,42 @@ type jsonPathSegment struct {
 	index    int
 	wildcard bool
 	isIndex  bool
+	// filter, when set, selects the array elements whose relative path holds
+	// exactly the filter's string value, written as [?path=value].
+	filter *jsonPathFilter
+}
+
+type jsonPathFilter struct {
+	path  []jsonPathSegment
+	value string
+}
+
+// matches reports whether element holds the filter's string value at the
+// filter's relative path.
+func (f *jsonPathFilter) matches(element any) bool {
+	current := element
+	for _, segment := range f.path {
+		switch node := current.(type) {
+		case map[string]any:
+			if segment.isIndex {
+				return false
+			}
+			child, ok := node[segment.key]
+			if !ok {
+				return false
+			}
+			current = child
+		case []any:
+			if !segment.isIndex || segment.index >= len(node) {
+				return false
+			}
+			current = node[segment.index]
+		default:
+			return false
+		}
+	}
+	value, ok := current.(string)
+	return ok && value == f.value
 }
 
 // DropJSONPaths removes configured fields from a JSON request body. Missing
@@ -105,7 +141,7 @@ func dropJSONValue(value *any, segments []jsonPathSegment) bool {
 			}
 			return changed
 		}
-		if segment.isIndex {
+		if segment.isIndex || segment.filter != nil {
 			return false
 		}
 		child, ok := node[segment.key]
@@ -120,6 +156,27 @@ func dropJSONValue(value *any, segments []jsonPathSegment) bool {
 		node[segment.key] = child
 		return changed
 	case []any:
+		if segment.filter != nil {
+			if len(rest) == 0 {
+				kept := node[:0]
+				for _, child := range node {
+					if !segment.filter.matches(child) {
+						kept = append(kept, child)
+					}
+				}
+				changed := len(kept) != len(node)
+				*value = kept
+				return changed
+			}
+			changed := false
+			for index, child := range node {
+				if segment.filter.matches(child) {
+					changed = dropJSONValue(&child, rest) || changed
+					node[index] = child
+				}
+			}
+			return changed
+		}
 		if segment.wildcard {
 			if len(rest) == 0 {
 				changed := len(node) > 0
@@ -244,6 +301,13 @@ func parseJSONPathBracket(value string) (jsonPathSegment, error) {
 	if value == "*" {
 		return jsonPathSegment{wildcard: true}, nil
 	}
+	if strings.HasPrefix(value, "?") {
+		filter, err := parseJSONPathFilter(value[1:])
+		if err != nil {
+			return jsonPathSegment{}, err
+		}
+		return jsonPathSegment{filter: filter}, nil
+	}
 	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
 		key, err := unquoteJSONPathKey(value)
 		if err != nil {
@@ -256,9 +320,39 @@ func parseJSONPathBracket(value string) (jsonPathSegment, error) {
 	}
 	index, err := strconv.Atoi(value)
 	if err != nil || index < 0 {
-		return jsonPathSegment{}, fmt.Errorf("bracket segment %q must be a property name, non-negative array index, or wildcard", value)
+		return jsonPathSegment{}, fmt.Errorf("bracket segment %q must be a property name, non-negative array index, wildcard, or [?path=value] filter", value)
 	}
 	return jsonPathSegment{index: index, isIndex: true}, nil
+}
+
+// parseJSONPathFilter parses the body of a [?path=value] segment. The path
+// names one value relative to each array element, without wildcards or nested
+// filters; the value is compared as an exact string and may be quoted.
+func parseJSONPathFilter(body string) (*jsonPathFilter, error) {
+	eq := strings.Index(body, "=")
+	if eq < 0 {
+		return nil, errors.New("filter must have the form [?path=value]")
+	}
+	segments, err := parseJSONPath(body[:eq])
+	if err != nil {
+		return nil, fmt.Errorf("invalid filter path: %w", err)
+	}
+	for _, segment := range segments {
+		if segment.wildcard || segment.filter != nil {
+			return nil, errors.New("filter path must name a single value")
+		}
+	}
+	value := strings.TrimSpace(body[eq+1:])
+	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+		value, err = unquoteJSONPathKey(value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if value == "" {
+		return nil, errors.New("filter value cannot be empty")
+	}
+	return &jsonPathFilter{path: segments, value: value}, nil
 }
 
 func unquoteJSONPathKey(value string) (string, error) {

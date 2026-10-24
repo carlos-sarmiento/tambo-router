@@ -19,6 +19,7 @@ const (
 	LabelDropHeaders = "tambo.drop_headers"
 	LabelDropJSON    = "tambo.drop_json_paths"
 	LabelMapJSON     = "tambo.map_json_values"
+	LabelSetJSON     = "tambo.set_json_values"
 	// Defined model-type labels override /v1/models metadata from the
 	// backend and models.dev; see model_type.go.
 	LabelInputModalities  = "tambo.input_modalities"
@@ -46,6 +47,7 @@ type Route struct {
 	DropHeaders []string       `json:"drop_headers,omitempty"`
 	DropJSON    []string       `json:"drop_json_paths,omitempty"`
 	MapJSON     []JSONValueMap `json:"map_json_values,omitempty"`
+	SetJSON     []JSONValueSet `json:"set_json_values,omitempty"`
 
 	InputModalities  []string `json:"input_modalities,omitempty"`
 	OutputModalities []string `json:"output_modalities,omitempty"`
@@ -164,6 +166,11 @@ func BuildSnapshot(containers []Container) Snapshot {
 			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid %s: %v", LabelMapJSON, err)})
 			continue
 		}
+		setJSON, err := parseSetJSONValues(labels[LabelSetJSON])
+		if err != nil {
+			warnings = append(warnings, Warning{Container: name, Message: fmt.Sprintf("enabled container ignored: invalid %s: %v", LabelSetJSON, err)})
+			continue
+		}
 		modelType, typeWarnings := parseModelType(labels)
 		for _, message := range typeWarnings {
 			warnings = append(warnings, Warning{Container: name, Message: message})
@@ -186,7 +193,7 @@ func BuildSnapshot(containers []Container) Snapshot {
 			route := Route{
 				Model: routeModel, TargetModel: model, Container: name,
 				URL: upstream, URLString: upstream.String(), Healthy: true,
-				DropHeaders: dropHeaders, DropJSON: dropJSON, MapJSON: mapJSON,
+				DropHeaders: dropHeaders, DropJSON: dropJSON, MapJSON: mapJSON, SetJSON: setJSON,
 				InputModalities: modelType.InputModalities, OutputModalities: modelType.OutputModalities,
 				ToolCall: modelType.ToolCall, ReasoningEffort: modelType.ReasoningEffort,
 			}

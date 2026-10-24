@@ -88,7 +88,7 @@ func mapJSONValue(value *any, segments []jsonPathSegment, from, to string) bool 
 			}
 			return changed
 		}
-		if segment.isIndex {
+		if segment.isIndex || segment.filter != nil {
 			return false
 		}
 		child, ok := node[segment.key]
@@ -99,9 +99,12 @@ func mapJSONValue(value *any, segments []jsonPathSegment, from, to string) bool 
 		node[segment.key] = child
 		return changed
 	case []any:
-		if segment.wildcard {
+		if segment.wildcard || segment.filter != nil {
 			changed := false
 			for index, child := range node {
+				if segment.filter != nil && !segment.filter.matches(child) {
+					continue
+				}
 				changed = mapJSONValue(&child, rest, from, to) || changed
 				node[index] = child
 			}
