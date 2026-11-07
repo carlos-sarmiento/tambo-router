@@ -174,6 +174,7 @@ TAMBO_RETRIES=1
 TAMBO_RETRY_BACKOFF_MS=150
 TAMBO_UPSTREAM_TIMEOUT_SECONDS=600
 TAMBO_RESYNC_SECONDS=30
+TAMBO_MAX_REQUEST_BODY_BYTES=104857600
 TAMBO_REQUEST_LOGGING=false
 TAMBO_REQUEST_LOG_BODIES=false
 TAMBO_REQUEST_LOG_SENSITIVE_HEADERS=false
@@ -182,6 +183,13 @@ TAMBO_REQUEST_LOG_MAX_BODY_BYTES=16384
 
 If `TAMBO_BEARER_TOKEN` is set, all `/v1/*` endpoints require
 `Authorization: Bearer <token>`. `/health` endpoints are unauthenticated.
+
+`TAMBO_MAX_REQUEST_BODY_BYTES` caps `/v1/*` request bodies, including
+multipart uploads. Larger requests get an OpenAI-style 413
+`request_too_large` error and never reach the backend. Responses are not
+affected, so streams still flow chunk by chunk. Enforcing the cap in Tambo
+means the reverse proxy in front of it needs no buffering middleware, which
+would otherwise hold back streamed responses until they finish.
 
 Set `TAMBO_REQUEST_LOGGING=true` to emit one structured log line for every HTTP
 request, including requests that Tambo rejects before proxying. The log includes

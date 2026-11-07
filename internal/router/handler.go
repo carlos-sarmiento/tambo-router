@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -16,6 +17,9 @@ import (
 	"github.com/carlos-sarmiento/tambo-router/internal/proxy"
 )
 
+// DefaultMaxRequestBodyBytes caps /v1 request bodies when Handler.MaxRequestBodyBytes is zero.
+const DefaultMaxRequestBodyBytes int64 = 100 << 20
+
 type Handler struct {
 	Store         *Store
 	Proxy         *proxy.Proxy
@@ -23,6 +27,8 @@ type Handler struct {
 	Logger        *slog.Logger
 	RequestLog    RequestLogOptions
 	ModelMetadata ModelMetadataSource
+	// MaxRequestBodyBytes rejects larger /v1 request bodies with 413. Zero means DefaultMaxRequestBodyBytes.
+	MaxRequestBodyBytes int64
 }
 
 type ModelMetadataSource interface {
@@ -47,12 +53,20 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, h.maxRequestBodyBytes())
+	}
 	model, cleanup, err := ExtractModel(r)
 	defer cleanup()
 	if r.Body != nil {
 		defer r.Body.Close()
 	}
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			openai.WriteError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", fmt.Sprintf("Request body exceeds Tambo's %d-byte limit.", tooLarge.Limit), "")
+			return
+		}
 		if errors.Is(err, ErrMissingModel) {
 			openai.WriteError(w, http.StatusBadRequest, "invalid_request_error", "model_missing", "Tambo could not determine the target model from this request. Include a top-level JSON model field or multipart form field named model.", "model")
 			return
@@ -178,6 +192,13 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (h Handler) maxRequestBodyBytes() int64 {
+	if h.MaxRequestBodyBytes > 0 {
+		return h.MaxRequestBodyBytes
+	}
+	return DefaultMaxRequestBodyBytes
 }
 
 func (h Handler) log() *slog.Logger {

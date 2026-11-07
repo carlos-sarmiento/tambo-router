@@ -283,6 +283,47 @@ func aliasTestHandler(t *testing.T, upstreamURL string) http.Handler {
 	return Handler{Store: store, Proxy: proxy.New(2*time.Second, 0, time.Millisecond, nil)}.Routes()
 }
 
+func TestOversizedRequestBodyReturns413WithoutProxying(t *testing.T) {
+	proxied := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxied = true }))
+	defer upstream.Close()
+	parsed, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore()
+	store.Store(Snapshot{Routes: map[string]Route{"m": {Model: "m", Container: "container-m", URL: parsed, URLString: parsed.String(), Healthy: true}}, Conflicts: map[string]Conflict{}})
+	h := Handler{Store: store, Proxy: proxy.New(2*time.Second, 0, time.Millisecond, nil), MaxRequestBodyBytes: 64}.Routes()
+
+	for _, tc := range []struct {
+		name, contentType, body string
+		status                  int
+	}{
+		{name: "json within limit", contentType: "application/json", body: `{"model":"m"}`, status: http.StatusOK},
+		{name: "json over limit", contentType: "application/json", body: `{"model":"m","pad":"` + strings.Repeat("x", 100) + `"}`, status: http.StatusRequestEntityTooLarge},
+		{name: "multipart over limit", contentType: "multipart/form-data; boundary=b", body: "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm\r\n--b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n" + strings.Repeat("x", 100) + "\r\n--b--\r\n", status: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxied = false
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != tc.status {
+				t.Fatalf("status=%d want=%d body=%s", rr.Code, tc.status, rr.Body.String())
+			}
+			if tc.status == http.StatusRequestEntityTooLarge {
+				if proxied {
+					t.Fatal("oversized request reached the backend")
+				}
+				if !strings.Contains(rr.Body.String(), "request_too_large") {
+					t.Fatalf("body=%s, want request_too_large error code", rr.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestUnknownModelReturnsOpenAI404(t *testing.T) {
 	h := testHandler(t, "http://example.local:8000", "", 0)
 	rr := httptest.NewRecorder()

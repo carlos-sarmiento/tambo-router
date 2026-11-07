@@ -20,6 +20,7 @@ type Config struct {
 	RequestLoggingBodies       bool
 	RequestLogSensitiveHeaders bool
 	RequestLogMaxBodyBytes     int
+	MaxRequestBodyBytes        int
 }
 
 func FromEnv() (Config, error) {
@@ -32,6 +33,7 @@ func FromEnv() (Config, error) {
 		UpstreamTimeout:        600 * time.Second,
 		ResyncInterval:         30 * time.Second,
 		RequestLogMaxBodyBytes: 16 * 1024,
+		MaxRequestBodyBytes:    100 * 1024 * 1024,
 	}
 
 	var err error
@@ -48,6 +50,9 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.RequestLogMaxBodyBytes, err = getInt("TAMBO_REQUEST_LOG_MAX_BODY_BYTES", cfg.RequestLogMaxBodyBytes, 0, 10*1024*1024); err != nil {
+		return Config{}, err
+	}
+	if cfg.MaxRequestBodyBytes, err = getInt("TAMBO_MAX_REQUEST_BODY_BYTES", cfg.MaxRequestBodyBytes, 1, 16*1024*1024*1024); err != nil {
 		return Config{}, err
 	}
 	backoffMS, err := getInt("TAMBO_RETRY_BACKOFF_MS", int(cfg.RetryBackoff/time.Millisecond), 0, 60_000)

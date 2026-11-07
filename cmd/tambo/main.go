@@ -50,11 +50,12 @@ func main() {
 
 	px := proxy.New(cfg.UpstreamTimeout, cfg.Retries, cfg.RetryBackoff, logger)
 	handler := router.Handler{
-		Store:         store,
-		Proxy:         px,
-		Auth:          auth.Middleware{Token: cfg.BearerToken},
-		Logger:        logger,
-		ModelMetadata: modelmetadata.New(logger),
+		Store:               store,
+		Proxy:               px,
+		Auth:                auth.Middleware{Token: cfg.BearerToken},
+		Logger:              logger,
+		ModelMetadata:       modelmetadata.New(logger),
+		MaxRequestBodyBytes: int64(cfg.MaxRequestBodyBytes),
 		RequestLog: router.RequestLogOptions{
 			Enabled:                 cfg.RequestLogging,
 			IncludeBody:             cfg.RequestLoggingBodies,
