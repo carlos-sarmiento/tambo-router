@@ -1,10 +1,13 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.25-bookworm AS build
+# The build stage runs on the builder's own platform and cross-compiles for the
+# target, so arm64 images (arm64 hosts) need no emulation.
+FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/tambo ./cmd/tambo
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/tambo ./cmd/tambo
 
 FROM gcr.io/distroless/static-debian12
 COPY --from=build /out/tambo /tambo
