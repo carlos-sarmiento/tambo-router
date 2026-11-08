@@ -175,6 +175,7 @@ TAMBO_RETRY_BACKOFF_MS=150
 TAMBO_UPSTREAM_TIMEOUT_SECONDS=600
 TAMBO_RESYNC_SECONDS=30
 TAMBO_MAX_REQUEST_BODY_BYTES=104857600
+TAMBO_PARALLEL=5
 TAMBO_REQUEST_LOGGING=false
 TAMBO_REQUEST_LOG_BODIES=false
 TAMBO_REQUEST_LOG_SENSITIVE_HEADERS=false
@@ -190,6 +191,25 @@ multipart uploads. Larger requests get an OpenAI-style 413
 affected, so streams still flow chunk by chunk. Enforcing the cap in Tambo
 means the reverse proxy in front of it needs no buffering middleware, which
 would otherwise hold back streamed responses until they finish.
+
+`TAMBO_PARALLEL` is the engine's parallel slot count (its `PARALLEL`
+setting; set both from the same value). With it set, Tambo counts requests in
+flight to the engine, from acceptance until the response finishes, errors, or
+the client cancels, and adds
+`X-Tambo-Slots: total=<parallel>; busy=<n>; free=<n>` to every response,
+including errors, auth failures, and streams. `busy` may exceed `total` while
+the engine queues; `free` never goes below 0. The reading is taken when the
+response headers are sent, so a proxied request counts itself. The same
+numbers are served as JSON (`{"total":5,"busy":2,"free":3}`) by
+`GET /v1/slots`, which is authenticated like the rest of `/v1` and is not
+counted. Njia reads the header to correct its pool member counts and strips
+it before responses reach clients. Unset: no header and `/v1/slots` answers
+404 `slots_unconfigured`.
+
+The count covers every proxied `/v1` request this Tambo handles, whichever
+container it routes to, so set `TAMBO_PARALLEL` only on a Tambo that fronts
+one engine (as a single-engine host's does). On a Tambo routing to several
+containers the reading would mix their traffic; leave it unset there.
 
 Set `TAMBO_REQUEST_LOGGING=true` to emit one structured log line for every HTTP
 request, including requests that Tambo rejects before proxying. The log includes

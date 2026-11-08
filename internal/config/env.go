@@ -9,6 +9,10 @@ import (
 
 // Config contains operational settings. Model routes are discovered from Docker labels, not config files.
 type Config struct {
+	// Parallel is the inference engine's parallel slot capacity
+	// (TAMBO_PARALLEL). Zero means the capacity is unknown: Tambo still
+	// counts in-flight requests but does not report slot usage.
+	Parallel                   int
 	Listen                     string
 	DockerSocket               string
 	BearerToken                string
@@ -53,6 +57,10 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.MaxRequestBodyBytes, err = getInt("TAMBO_MAX_REQUEST_BODY_BYTES", cfg.MaxRequestBodyBytes, 1, 16*1024*1024*1024); err != nil {
+		return Config{}, err
+	}
+	// Empty means unknown capacity: counting continues but no slot usage is reported.
+	if cfg.Parallel, err = getInt("TAMBO_PARALLEL", 0, 1, 4096); err != nil {
 		return Config{}, err
 	}
 	backoffMS, err := getInt("TAMBO_RETRY_BACKOFF_MS", int(cfg.RetryBackoff/time.Millisecond), 0, 60_000)

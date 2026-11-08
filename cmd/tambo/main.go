@@ -16,6 +16,7 @@ import (
 	"github.com/carlos-sarmiento/tambo-router/internal/modelmetadata"
 	"github.com/carlos-sarmiento/tambo-router/internal/proxy"
 	"github.com/carlos-sarmiento/tambo-router/internal/router"
+	"github.com/carlos-sarmiento/tambo-router/internal/slots"
 )
 
 func main() {
@@ -62,6 +63,7 @@ func main() {
 			IncludeSensitiveHeaders: cfg.RequestLogSensitiveHeaders,
 			MaxBodyBytes:            int64(cfg.RequestLogMaxBodyBytes),
 		},
+		Slots: slots.NewReporter(cfg.Parallel),
 	}
 	server := &http.Server{
 		Addr:              cfg.Listen,
@@ -76,7 +78,7 @@ func main() {
 		_ = server.Shutdown(shutdownCtx)
 	}()
 
-	logger.Info("starting tambo", "listen", cfg.Listen, "docker_socket", cfg.DockerSocket, "request_logging", cfg.RequestLogging, "request_log_bodies", cfg.RequestLoggingBodies, "request_log_sensitive_headers", cfg.RequestLogSensitiveHeaders)
+	logger.Info("starting tambo", "listen", cfg.Listen, "docker_socket", cfg.DockerSocket, "parallel", cfg.Parallel, "request_logging", cfg.RequestLogging, "request_log_bodies", cfg.RequestLoggingBodies, "request_log_sensitive_headers", cfg.RequestLogSensitiveHeaders)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server failed", "error", err)
 		os.Exit(1)

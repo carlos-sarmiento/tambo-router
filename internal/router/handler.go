@@ -15,6 +15,7 @@ import (
 	"github.com/carlos-sarmiento/tambo-router/internal/auth"
 	"github.com/carlos-sarmiento/tambo-router/internal/openai"
 	"github.com/carlos-sarmiento/tambo-router/internal/proxy"
+	"github.com/carlos-sarmiento/tambo-router/internal/slots"
 )
 
 // DefaultMaxRequestBodyBytes caps /v1 request bodies when Handler.MaxRequestBodyBytes is zero.
@@ -29,6 +30,14 @@ type Handler struct {
 	ModelMetadata ModelMetadataSource
 	// MaxRequestBodyBytes rejects larger /v1 request bodies with 413. Zero means DefaultMaxRequestBodyBytes.
 	MaxRequestBodyBytes int64
+	// Slots reports in-flight engine requests: the X-Tambo-Slots header on
+	// every response and the /v1/slots payload. It counts every proxied /v1
+	// request, whichever route it takes, so it describes one engine only on
+	// a Tambo that fronts one engine (see README, TAMBO_PARALLEL). A nil
+	// Reporter or unknown
+	// capacity (Total 0) disables the header; counting still happens when a
+	// Reporter is present.
+	Slots *slots.Reporter
 }
 
 type ModelMetadataSource interface {
@@ -40,10 +49,20 @@ func (h Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /health", h.handleHealth)
 	mux.HandleFunc("GET /health/downstreams", h.handleDownstreams)
 	mux.Handle("/v1/", h.Auth.Wrap(http.HandlerFunc(h.handleV1)))
-	return h.RequestLog.Wrap(mux, h.log())
+	handler := h.RequestLog.Wrap(mux, h.log())
+	// Outermost so every response, including errors and streams, carries the
+	// header; the count is read at the moment headers are first sent.
+	if h.Slots != nil {
+		handler = h.Slots.Middleware(handler)
+	}
+	return handler
 }
 
 func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/v1/slots" {
+		h.handleSlots(w, r)
+		return
+	}
 	if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
 		h.handleModels(w, r)
 		return
@@ -113,10 +132,27 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 	if route.TargetModel != "" {
 		forwarded = route.TargetModel
 	}
+	if h.Slots != nil {
+		// Count the request from the moment it is accepted for forwarding.
+		// Retries inside the proxy keep this single count; the deferred End
+		// runs exactly once when ServeHTTP returns.
+		h.Slots.Counter.Begin()
+		defer h.Slots.Counter.End()
+	}
 	h.Proxy.ServeHTTP(w, r, proxy.Upstream{
 		Model: route.Model, Container: route.Container, URL: route.URL, URLString: route.URLString,
 		DropHeaders: route.DropHeaders, ForwardedModel: forwarded,
 	})
+}
+
+func (h Handler) handleSlots(w http.ResponseWriter, _ *http.Request) {
+	if h.Slots == nil || !h.Slots.Known() {
+		// Unknown capacity: the endpoint exists but cannot answer. Njia keeps
+		// its own count in that case.
+		openai.WriteError(w, http.StatusNotFound, "invalid_request_error", "slots_unconfigured", "TAMBO_PARALLEL is not set, so this Tambo does not report engine slot usage", "slots")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.Slots.Stats())
 }
 
 func (h Handler) handleModels(w http.ResponseWriter, r *http.Request) {
