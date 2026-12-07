@@ -238,6 +238,17 @@ Router-owned endpoints:
 All other `/v1/*` requests are forwarded when Tambo can extract a top-level
 `model` from JSON or a `model` form field from multipart requests.
 
+The speech voice registry (`/v1/audio/voices` and `/v1/audio/voices/{name}`,
+as served by sglang-omni and vLLM-Omni) has no model in its requests: list and
+delete have no body, and an upload is a multipart clip without a `model`
+field. Name the model in the query instead, for example
+`GET /v1/audio/voices?model=fishaudio/drama-3`. Tambo routes these paths by
+the `model` query parameter and never parses their body; it holds the raw
+body (within `TAMBO_MAX_REQUEST_BODY_BYTES`, else 413 before the backend is
+contacted) so a retry resends the same bytes. For an alias it rewrites only
+the value of that parameter to the canonical `tambo.model`; the rest of the
+query reaches the backend as sent.
+
 Tambo does not maintain an endpoint allowlist. If a backend does not support a
 path, method, content type, or request shape, the backend response is passed
 through unchanged.

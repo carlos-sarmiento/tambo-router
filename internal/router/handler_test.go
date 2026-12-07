@@ -296,16 +296,22 @@ func TestOversizedRequestBodyReturns413WithoutProxying(t *testing.T) {
 	h := Handler{Store: store, Proxy: proxy.New(2*time.Second, 0, time.Millisecond, nil), MaxRequestBodyBytes: 64}.Routes()
 
 	for _, tc := range []struct {
-		name, contentType, body string
-		status                  int
+		name, contentType, body, target string
+		status                          int
 	}{
 		{name: "json within limit", contentType: "application/json", body: `{"model":"m"}`, status: http.StatusOK},
+		{name: "voice upload within limit", target: "/v1/audio/voices?model=m", contentType: "multipart/form-data; boundary=b", body: "--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nv\r\n--b--\r\n", status: http.StatusOK},
+		{name: "voice upload over limit", target: "/v1/audio/voices?model=m", contentType: "multipart/form-data; boundary=b", body: "--b\r\nContent-Disposition: form-data; name=\"audio_sample\"\r\n\r\n" + strings.Repeat("x", 100) + "\r\n--b--\r\n", status: http.StatusRequestEntityTooLarge},
 		{name: "json over limit", contentType: "application/json", body: `{"model":"m","pad":"` + strings.Repeat("x", 100) + `"}`, status: http.StatusRequestEntityTooLarge},
 		{name: "multipart over limit", contentType: "multipart/form-data; boundary=b", body: "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm\r\n--b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n" + strings.Repeat("x", 100) + "\r\n--b--\r\n", status: http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			proxied = false
-			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(tc.body))
+			target := tc.target
+			if target == "" {
+				target = "/v1/chat/completions"
+			}
+			req := httptest.NewRequest("POST", target, strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", tc.contentType)
 			rr := httptest.NewRecorder()
 			h.ServeHTTP(rr, req)
@@ -433,6 +439,77 @@ func TestRequestLoggingCanIncludeSensitiveHeadersForAuthDebugging(t *testing.T) 
 	requestHeaders := entry["request_headers"].(map[string]any)
 	if got := requestHeaders["Authorization"].([]any)[0]; got != "Bearer wrong-token" {
 		t.Fatalf("authorization header was not logged for debugging: %#v", requestHeaders)
+	}
+}
+
+func TestVoiceRegistryRoutesByQueryModel(t *testing.T) {
+	var gotMethod, gotPath, gotModel, gotOther string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		gotModel, gotOther = r.URL.Query().Get("model"), r.URL.Query().Get("names_only")
+		_, _ = w.Write([]byte(`{"voices":["default","ntfy"]}`))
+	}))
+	defer upstream.Close()
+	h := aliasTestHandler(t, upstream.URL)
+	for _, tc := range []struct{ method, target, wantPath, wantModel string }{
+		{"GET", "/v1/audio/voices?model=openai/gpt-5&names_only=true", "/v1/audio/voices", "canonical-model"},
+		{"GET", "/v1/audio/voices?model=canonical-model&names_only=true", "/v1/audio/voices", "canonical-model"},
+		{"DELETE", "/v1/audio/voices/narrator?model=tambo/openai/gpt-5&names_only=true", "/v1/audio/voices/narrator", "canonical-model"},
+	} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(tc.method, tc.target, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s %s: status=%d body=%s", tc.method, tc.target, rr.Code, rr.Body.String())
+		}
+		if gotMethod != tc.method || gotPath != tc.wantPath || gotModel != tc.wantModel || gotOther != "true" {
+			t.Fatalf("%s %s forwarded as %s %s model=%q names_only=%q", tc.method, tc.target, gotMethod, gotPath, gotModel, gotOther)
+		}
+	}
+	// Only the model value changes; the rest of the raw query is untouched.
+	var gotRaw string
+	raw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { gotRaw = r.URL.RawQuery }))
+	defer raw.Close()
+	rr := httptest.NewRecorder()
+	aliasTestHandler(t, raw.URL).ServeHTTP(rr, httptest.NewRequest("GET", "/v1/audio/voices?names_only=%74rue&model=openai%2Fgpt-5&x=a+b%2Fc", nil))
+	if want := "names_only=%74rue&model=canonical-model&x=a+b%2Fc"; rr.Code != http.StatusOK || gotRaw != want {
+		t.Fatalf("status=%d raw query %q, want %q", rr.Code, gotRaw, want)
+	}
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/audio/voices?model=unknown", nil))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown query model: %d", rr.Code)
+	}
+	// Elsewhere the query parameter is not a model location.
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/audio/speech?model=canonical-model", nil))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("query model outside the voice registry: %d", rr.Code)
+	}
+}
+
+func TestVoiceUploadIsReplayedByteForByteOnRetry(t *testing.T) {
+	var bodies []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if len(bodies) == 1 {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+	h := testHandler(t, upstream.URL, "", 1)
+	sent := "--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nnarrator\r\n--b\r\nContent-Disposition: form-data; name=\"audio_sample\"; filename=\"ref.wav\"\r\n\r\n" + strings.Repeat("\x01", 4096) + "\r\n--b--\r\n"
+	req := httptest.NewRequest("POST", "/v1/audio/voices?model=m", strings.NewReader(sent))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if len(bodies) != 2 || bodies[0] != sent || bodies[1] != sent {
+		t.Fatalf("got %d attempts; bodies identical to the upload: %v", len(bodies), len(bodies) == 2 && bodies[0] == sent && bodies[1] == sent)
 	}
 }
 

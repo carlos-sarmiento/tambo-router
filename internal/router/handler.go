@@ -75,6 +75,10 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, h.maxRequestBodyBytes())
 	}
+	if model, ok := QueryModel(r); ok {
+		h.serveQueryModel(w, r, model)
+		return
+	}
 	model, cleanup, err := ExtractModel(r)
 	defer cleanup()
 	if r.Body != nil {
