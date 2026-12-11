@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # The build stage runs on the builder's own platform and cross-compiles for the
 # target, so arm64 images (arm64 hosts) need no emulation.
-FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
