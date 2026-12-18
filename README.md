@@ -1,7 +1,7 @@
-# Tambo
+# tambo-router
 
-Tambo is a tiny Docker-label OpenAI-compatible API router. It sits behind
-LiteLLM and forwards `/v1/*` requests to Docker containers that advertise a
+Tambo is a tiny Docker-label OpenAI-compatible API router. It sits behind a
+gateway such as LiteLLM and forwards `/v1/*` requests to Docker containers that advertise a
 model and optional aliases with labels.
 
 LiteLLM keeps user-facing auth, budgets, rate limits, costs, logging, and
@@ -12,6 +12,40 @@ provider abstraction. Tambo only does:
 - model-to-container routing
 - alias-to-canonical model rewriting
 - faithful HTTP proxying
+
+This project is unrelated to [tambo-ai/tambo](https://github.com/tambo-ai/tambo).
+The repository is named `tambo-router`; the binary, labels, and environment
+variables keep the short name `tambo`.
+
+## Quick start
+
+Requirements: Docker. Build the image and start Tambo on a Docker network
+shared with your model containers:
+
+```bash
+git clone https://github.com/carlos-sarmiento/tambo-router.git
+cd tambo-router
+docker build -t tambo-router .
+docker network create models
+export TAMBO_BEARER_TOKEN="$(openssl rand -hex 32)"
+docker run -d --name tambo --network models \
+  -p 127.0.0.1:8080:8080 \
+  -e TAMBO_BEARER_TOKEN \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  tambo-router
+curl http://127.0.0.1:8080/health
+```
+
+Images built from the default branch are also published as
+`ghcr.io/carlos-sarmiento/tambo-router:latest` for linux/amd64 and
+linux/arm64.
+
+Then start any OpenAI-compatible server on the same network with the labels
+below, and send requests to Tambo:
+
+```bash
+curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $TAMBO_BEARER_TOKEN"
+```
 
 ## Docker labels
 
@@ -115,9 +149,9 @@ The two `tambo.drop_*` labels are optional. Their values are comma-separated:
 the form `path:from=to` and rewrites the string value at `path` to `to` only
 when it exactly equals `from`, using the same path syntax as
 `tambo.drop_json_paths`. It exists for backends that reject specific values of
-otherwise-supported fields — for example one engine's Responses endpoint accepts
-`reasoning.effort` values `none`, `low`, `medium`, and `xhigh` but rejects
-`high`, so `reasoning.effort:high=xhigh` keeps clients that hard-code `high`
+otherwise-supported fields — for example, if a backend's Responses endpoint
+accepts `reasoning.effort` values `none`, `low`, `medium`, and `xhigh` but
+rejects `high`, `reasoning.effort:high=xhigh` keeps clients that hard-code `high`
 working. Values are mapped before paths are dropped.
 
 `tambo.set_json_values` is also optional and comma-separated. Each entry has
@@ -208,7 +242,7 @@ it before responses reach clients. Unset: no header and `/v1/slots` answers
 
 The count covers every proxied `/v1` request this Tambo handles, whichever
 container it routes to, so set `TAMBO_PARALLEL` only on a Tambo that fronts
-one engine (as a single-engine host's does). On a Tambo routing to several
+one engine, such as a Tambo running next to a single inference server. On a Tambo routing to several
 containers the reading would mix their traffic; leave it unset there.
 
 Set `TAMBO_REQUEST_LOGGING=true` to emit one structured log line for every HTTP
@@ -264,7 +298,7 @@ Example container:
 ```yaml
 services:
   tambo:
-    image: tambo:latest
+    image: ghcr.io/carlos-sarmiento/tambo-router:latest
     environment:
       TAMBO_LISTEN: ":8080"
       TAMBO_BEARER_TOKEN: "change-me"
@@ -309,3 +343,14 @@ runs both containers on a shared Docker network, labels the backend with
 canonical `tambo.model` and every other field preserved; the canonical-model
 request must reach the backend with a byte-identical body. Method, path, query,
 and headers are asserted unchanged in both cases.
+
+## Credits
+
+Model metadata for `/v1/models` is filled in from [models.dev](https://models.dev/).
+
+## License
+
+Copyright (C) Carlos G. Sarmiento.
+
+Licensed under the GNU Affero General Public License v3.0 or later
+(`AGPL-3.0-or-later`). See [LICENSE](LICENSE).

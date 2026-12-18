@@ -1,0 +1,4 @@
+# gitleaks configuration. The default rules apply; no paths are allowlisted
+# because the tree and history currently produce no findings.
+[extend]
+useDefault = true
