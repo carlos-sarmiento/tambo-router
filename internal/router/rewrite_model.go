@@ -1,7 +1,6 @@
 package router
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,11 +26,10 @@ func RewriteModel(r *http.Request, model string) (cleanup func(), err error) {
 }
 
 func rewriteJSONModel(r *http.Request, model string) error {
-	body, err := io.ReadAll(r.Body)
+	body, err := readRequestBody(r)
 	if err != nil {
 		return err
 	}
-	_ = r.Body.Close()
 
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -47,9 +45,7 @@ func rewriteJSONModel(r *http.Request, model string) error {
 		return err
 	}
 
-	r.Body = io.NopCloser(bytes.NewReader(rewritten))
-	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rewritten)), nil }
-	r.ContentLength = int64(len(rewritten))
+	setReplayableJSONBody(r, rewritten)
 	return nil
 }
 

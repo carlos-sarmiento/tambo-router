@@ -47,7 +47,10 @@ type ModelMetadataSource interface {
 func (h Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.handleHealth)
-	mux.HandleFunc("GET /health/downstreams", h.handleDownstreams)
+	// The route table names containers, backend URLs and label rules, so it
+	// needs the bearer token when one is configured. /health stays open as
+	// the liveness probe and reports only counts.
+	mux.Handle("GET /health/downstreams", h.Auth.Wrap(http.HandlerFunc(h.handleDownstreams)))
 	mux.Handle("/v1/", h.Auth.Wrap(http.HandlerFunc(h.handleV1)))
 	handler := h.RequestLog.Wrap(mux, h.log())
 	// Outermost so every response, including errors and streams, carries the
@@ -113,23 +116,23 @@ func (h Handler) handleV1(w http.ResponseWriter, r *http.Request) {
 		defer rewriteCleanup()
 		if err != nil {
 			h.log().Warn("model rewrite failed", "path", r.URL.Path, "model", model, "target_model", route.TargetModel, "error", err)
-			openai.WriteError(w, http.StatusInternalServerError, "api_error", "model_rewrite_failed", "Tambo could not rewrite alias "+model+" to canonical model "+route.TargetModel+": "+err.Error(), "model")
+			openai.WriteError(w, http.StatusInternalServerError, "api_error", "model_rewrite_failed", "Tambo could not rewrite the model alias "+model, "model")
 			return
 		}
 	}
 	if err := MapJSONValues(r, route.MapJSON); err != nil {
 		h.log().Error("request JSON value mapping failed", "path", r.URL.Path, "model", model, "error", err)
-		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_map_failed", "Tambo could not apply the configured JSON value mappings: "+err.Error(), "body")
+		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_map_failed", "Tambo could not apply the configured JSON value mappings", "body")
 		return
 	}
 	if err := DropJSONPaths(r, route.DropJSON); err != nil {
 		h.log().Error("request JSON filtering failed", "path", r.URL.Path, "model", model, "error", err)
-		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_filter_failed", "Tambo could not apply the configured JSON path filters: "+err.Error(), "body")
+		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_filter_failed", "Tambo could not apply the configured JSON path filters", "body")
 		return
 	}
 	if err := SetJSONValues(r, route.SetJSON); err != nil {
 		h.log().Error("request JSON value assignment failed", "path", r.URL.Path, "model", model, "error", err)
-		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_set_failed", "Tambo could not apply the configured JSON value assignments: "+err.Error(), "body")
+		openai.WriteError(w, http.StatusInternalServerError, "api_error", "request_set_failed", "Tambo could not apply the configured JSON value assignments", "body")
 		return
 	}
 	forwarded := model

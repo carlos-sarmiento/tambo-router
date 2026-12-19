@@ -214,10 +214,34 @@ TAMBO_REQUEST_LOGGING=false
 TAMBO_REQUEST_LOG_BODIES=false
 TAMBO_REQUEST_LOG_SENSITIVE_HEADERS=false
 TAMBO_REQUEST_LOG_MAX_BODY_BYTES=16384
+TAMBO_TRUSTED_PROXIES=
 ```
 
 If `TAMBO_BEARER_TOKEN` is set, all `/v1/*` endpoints require
-`Authorization: Bearer <token>`. `/health` endpoints are unauthenticated.
+`Authorization: Bearer <token>`, and so does `GET /health/downstreams`, which
+lists container names, backend URLs, and label rules. `GET /health` stays
+unauthenticated for liveness probes and reports only counts. The token is
+compared in constant time, and a request with more than one `Authorization`
+header is rejected.
+
+The token belongs to Tambo: once Tambo has accepted it, the `Authorization`
+header is removed before the request is proxied, so backends never receive
+it. Backends that need their own credentials must get them some other way.
+Without `TAMBO_BEARER_TOKEN`, Tambo checks nothing and forwards a client's
+`Authorization` header unchanged.
+
+When a backend cannot be reached, the client gets an OpenAI-style 502 (or
+504 on timeout) naming only the model and a short reason. The container
+name, backend URL, and underlying error are written to Tambo's log.
+
+`TAMBO_TRUSTED_PROXIES` is a comma-separated list of IP addresses or CIDR
+prefixes of reverse proxies in front of Tambo, for example the proxy
+container's Docker network. A request from one of them keeps its
+`X-Forwarded-For` chain, and Tambo appends the proxy's address. A request
+from any other peer is treated as coming straight from the client: its
+`Forwarded`, `X-Forwarded-*`, and `X-Real-Ip` headers are dropped and
+`X-Forwarded-For` names only the peer. Unset means Tambo trusts no one.
+An invalid entry stops Tambo at startup.
 
 `TAMBO_MAX_REQUEST_BODY_BYTES` caps `/v1/*` request bodies, including
 multipart uploads. Larger requests get an OpenAI-style 413

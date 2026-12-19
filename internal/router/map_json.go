@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -30,11 +29,10 @@ func MapJSONValues(r *http.Request, mappings []JSONValueMap) error {
 		return nil
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := readRequestBody(r)
 	if err != nil {
 		return err
 	}
-	_ = r.Body.Close()
 
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()

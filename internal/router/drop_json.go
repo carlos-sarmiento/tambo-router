@@ -66,11 +66,10 @@ func DropJSONPaths(r *http.Request, paths []string) error {
 		return nil
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := readRequestBody(r)
 	if err != nil {
 		return err
 	}
-	_ = r.Body.Close()
 
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -113,10 +112,35 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 	return errors.New("invalid JSON request body: multiple JSON values")
 }
 
+// bufferedBody is a request body Tambo already holds in memory. Keeping the
+// slice lets the next body transform use it directly instead of copying up
+// to TAMBO_MAX_REQUEST_BODY_BYTES once more with io.ReadAll.
+type bufferedBody struct {
+	*bytes.Reader
+	data []byte
+}
+
+func (bufferedBody) Close() error { return nil }
+
 func setReplayableJSONBody(r *http.Request, body []byte) {
-	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.Body = bufferedBody{Reader: bytes.NewReader(body), data: body}
 	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	r.ContentLength = int64(len(body))
+}
+
+// readRequestBody returns the whole request body. A body that Tambo buffered
+// and nobody has read yet is returned without copying; the slice must be
+// treated as read-only (transforms build a new slice when they change it).
+func readRequestBody(r *http.Request) ([]byte, error) {
+	if b, ok := r.Body.(bufferedBody); ok && b.Len() == len(b.data) {
+		return b.data, nil
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	_ = r.Body.Close()
+	return body, nil
 }
 
 func dropJSONValue(value *any, segments []jsonPathSegment) bool {

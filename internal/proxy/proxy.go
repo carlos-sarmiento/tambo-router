@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -37,6 +38,11 @@ type Proxy struct {
 	RetryBackoff    time.Duration
 	UpstreamTimeout time.Duration
 	Logger          *slog.Logger
+	// TrustedProxies lists the peers whose X-Forwarded-For and related
+	// forwarding headers are kept and extended. A request from any other
+	// peer has those headers replaced: X-Forwarded-For becomes just the
+	// peer's address, so a client cannot spoof its origin to the backend.
+	TrustedProxies []netip.Prefix
 }
 
 func New(timeout time.Duration, retries int, backoff time.Duration, logger *slog.Logger) *Proxy {
@@ -53,7 +59,8 @@ func New(timeout time.Duration, retries int, backoff time.Duration, logger *slog
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream) {
 	if route.URL == nil {
-		openai.WriteError(w, http.StatusServiceUnavailable, "upstream_unavailable", "upstream_unavailable", "route for model "+route.Model+" has no upstream URL", "model")
+		p.log().Error("route has no upstream URL", "model", route.Model, "container", route.Container)
+		openai.WriteError(w, http.StatusServiceUnavailable, "upstream_unavailable", "upstream_unavailable", "Upstream backend for model "+route.Model+" is unavailable", "model")
 		return
 	}
 	attempts := p.Retries + 1
@@ -81,10 +88,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream
 		}
 
 		attemptCtx, cancelAttempt := p.attemptContext(r.Context())
-		upstreamReq, err := newUpstreamRequest(attemptCtx, r, route.URL, attempt)
+		upstreamReq, err := p.newUpstreamRequest(attemptCtx, r, route.URL, attempt)
 		if err != nil {
 			cancelAttempt()
-			openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, route.Container, route.URLString, err.Error())
+			p.log().Error("building upstream request failed", "model", route.Model, "container", route.Container, "url", route.URLString, "attempt", attempt+1, "error", err)
+			openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, "request could not be forwarded")
 			return
 		}
 		dropRequestHeaders(upstreamReq, route.DropHeaders)
@@ -99,11 +107,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream
 				continue
 			}
 			p.log().Warn("upstream transport failure", "model", route.Model, "container", route.Container, "url", route.URLString, "error", err)
-			status := http.StatusBadGateway
+			status, reason := http.StatusBadGateway, "connection failed"
 			if errors.Is(err, context.DeadlineExceeded) {
-				status = http.StatusGatewayTimeout
+				status, reason = http.StatusGatewayTimeout, "timed out"
 			}
-			openai.WriteUpstreamError(w, status, route.Model, route.Container, route.URLString, err.Error())
+			openai.WriteUpstreamError(w, status, route.Model, reason)
 			return
 		}
 
@@ -120,11 +128,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route Upstream
 		return
 	}
 
-	if lastErr != nil {
-		openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, route.Container, route.URLString, lastErr.Error())
-		return
-	}
-	openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, route.Container, route.URLString, fmt.Sprintf("upstream returned retryable status %d", lastStatus))
+	// Unreachable while the loop always returns on its final attempt; kept
+	// so a future change to the loop cannot fall through without a response.
+	p.log().Warn("upstream retries exhausted", "model", route.Model, "container", route.Container, "url", route.URLString, "last_error", errString(lastErr), "last_status", lastStatus)
+	openai.WriteUpstreamError(w, http.StatusBadGateway, route.Model, fmt.Sprintf("retries exhausted (last status %d)", lastStatus))
 }
 
 func (p *Proxy) attemptContext(parent context.Context) (context.Context, context.CancelFunc) {
@@ -134,7 +141,7 @@ func (p *Proxy) attemptContext(parent context.Context) (context.Context, context
 	return context.WithTimeout(parent, p.UpstreamTimeout)
 }
 
-func newUpstreamRequest(ctx context.Context, original *http.Request, base *url.URL, attempt int) (*http.Request, error) {
+func (p *Proxy) newUpstreamRequest(ctx context.Context, original *http.Request, base *url.URL, attempt int) (*http.Request, error) {
 	upstreamURL := *base
 	upstreamURL.Path = singleJoiningSlash(base.Path, original.URL.Path)
 	upstreamURL.RawPath = ""
@@ -163,7 +170,7 @@ func newUpstreamRequest(ctx context.Context, original *http.Request, base *url.U
 	req.ContentLength = original.ContentLength
 	req.Header = cloneHeaderWithoutHopByHop(original.Header)
 	req.Host = base.Host
-	appendForwardedFor(req.Header, original.RemoteAddr)
+	p.setForwardedFor(req.Header, original.RemoteAddr)
 	return req, nil
 }
 
@@ -237,20 +244,50 @@ func isHopByHop(key string) bool {
 	}
 }
 
-func appendForwardedFor(header http.Header, remoteAddr string) {
-	if remoteAddr == "" {
-		return
-	}
+// clientForwardingHeaders are the headers a proxy uses to describe the
+// original client. They are only believed when a trusted proxy sent them.
+var clientForwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Server", "X-Real-Ip"}
+
+// setForwardedFor appends the peer to X-Forwarded-For when the peer is a
+// trusted proxy. Otherwise Tambo is the edge: the client's own forwarding
+// headers are discarded and X-Forwarded-For names only the peer.
+func (p *Proxy) setForwardedFor(header http.Header, remoteAddr string) {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
 		host = remoteAddr
 	}
-	prior := header.Get("X-Forwarded-For")
+	if !p.trustedPeer(host) {
+		for _, h := range clientForwardingHeaders {
+			header.Del(h)
+		}
+	}
+	if host == "" {
+		return
+	}
+	// Join every prior value: a proxy may send the chain as several header lines.
+	prior := strings.Join(header.Values("X-Forwarded-For"), ", ")
 	if prior == "" {
 		header.Set("X-Forwarded-For", host)
 	} else {
 		header.Set("X-Forwarded-For", prior+", "+host)
 	}
+}
+
+func (p *Proxy) trustedPeer(host string) bool {
+	if len(p.TrustedProxies) == 0 || host == "" {
+		return false
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range p.TrustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func dropRequestHeaders(r *http.Request, headers []string) {

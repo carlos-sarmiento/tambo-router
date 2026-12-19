@@ -15,9 +15,12 @@ tag you tested.
 ## Scope
 
 Tambo mounts the Docker socket, which grants root-equivalent access to the
-host, and its only access control is an optional shared bearer token on
-`/v1/*`. The `/health` endpoints are unauthenticated and list routes,
-container names and backend URLs. It is meant to run on a private network
+host, and its only access control is an optional shared bearer token. The
+token covers `/v1/*` and `/health/downstreams` (which lists container names,
+backend URLs and label rules); `/health` stays open for liveness probes and
+reports only counts. Anyone who can set Docker labels on the host can claim
+model routes, which is no more than the root access they already have. It is
+meant to run on a private network
 behind a gateway that handles user authentication (see the README). Reports
 that only restate these documented properties are out of scope. Bugs that
 bypass the bearer token check, reach containers or paths that were not

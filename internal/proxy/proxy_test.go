@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -22,7 +23,7 @@ func TestUpstreamRequestUsesDownstreamContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m"}`)).WithContext(ctx)
-	upstreamReq, err := newUpstreamRequest(req.Context(), req, upstreamURL, 0)
+	upstreamReq, err := (&Proxy{}).newUpstreamRequest(req.Context(), req, upstreamURL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,5 +170,67 @@ func TestBasicRetryOnceOnTransientTransportFailure(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("expected 2 calls, got %d", calls.Load())
+	}
+}
+
+func TestForwardedForTrustsOnlyConfiguredProxies(t *testing.T) {
+	upstreamURL, _ := url.Parse("http://backend:8000")
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
+	for _, tc := range []struct {
+		name        string
+		trusted     []netip.Prefix
+		remote      string
+		xff         []string
+		wantXFF     string
+		wantFwdKept bool
+	}{
+		{name: "edge drops client chain", remote: "203.0.113.9:5555", xff: []string{"1.2.3.4"}, wantXFF: "203.0.113.9"},
+		{name: "edge without client chain", remote: "203.0.113.9:5555", wantXFF: "203.0.113.9"},
+		{name: "untrusted peer drops chain", trusted: trusted, remote: "10.1.2.3:5555", xff: []string{"1.2.3.4"}, wantXFF: "10.1.2.3"},
+		{name: "trusted peer extends chain", trusted: trusted, remote: "10.20.0.5:5555", xff: []string{"1.2.3.4", "5.6.7.8"}, wantXFF: "1.2.3.4, 5.6.7.8, 10.20.0.5", wantFwdKept: true},
+		{name: "trusted peer without chain", trusted: trusted, remote: "10.20.0.5:5555", wantXFF: "10.20.0.5", wantFwdKept: true},
+		{name: "mapped IPv4 peer is trusted", trusted: trusted, remote: "[::ffff:10.20.0.5]:5555", xff: []string{"1.2.3.4"}, wantXFF: "1.2.3.4, ::ffff:10.20.0.5", wantFwdKept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/v1/models", nil)
+			req.RemoteAddr = tc.remote
+			for _, v := range tc.xff {
+				req.Header.Add("X-Forwarded-For", v)
+			}
+			req.Header.Set("X-Forwarded-Proto", "https")
+			req.Header.Set("X-Real-Ip", "1.2.3.4")
+			p := &Proxy{TrustedProxies: tc.trusted}
+			up, err := p.newUpstreamRequest(context.Background(), req, upstreamURL, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(up.Header.Values("X-Forwarded-For"), "|"); got != tc.wantXFF {
+				t.Fatalf("X-Forwarded-For = %q, want %q", got, tc.wantXFF)
+			}
+			kept := up.Header.Get("X-Forwarded-Proto") == "https" && up.Header.Get("X-Real-Ip") == "1.2.3.4"
+			if kept != tc.wantFwdKept {
+				t.Fatalf("forwarding headers kept=%v, want %v: %v", kept, tc.wantFwdKept, up.Header)
+			}
+		})
+	}
+}
+
+func TestUpstreamErrorsHideInternalDetails(t *testing.T) {
+	px := New(2*time.Second, 0, time.Millisecond, nil)
+	px.Client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, errors.New("dial tcp 10.21.0.4:8000: connect: connection refused")
+	})}
+	upstreamURL, _ := url.Parse("http://secret-container:8000")
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+	rr := httptest.NewRecorder()
+	px.ServeHTTP(rr, req, Upstream{Model: "m", Container: "secret-container", URL: upstreamURL, URLString: upstreamURL.String()})
+	body := rr.Body.String()
+	if rr.Code != http.StatusBadGateway || !strings.Contains(body, "upstream_unavailable") || !strings.Contains(body, "connection failed") {
+		t.Fatalf("unexpected response: %d %s", rr.Code, body)
+	}
+	for _, leak := range []string{"secret-container", "10.21.0.4", "8000", "dial tcp"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("response leaks %q: %s", leak, body)
+		}
 	}
 }

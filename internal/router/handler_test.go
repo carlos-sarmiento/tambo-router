@@ -54,6 +54,66 @@ func TestBearerTokenAuthentication(t *testing.T) {
 	}
 }
 
+func TestAuthorizationIsNotForwardedToBackend(t *testing.T) {
+	var got []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Values("Authorization")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+	for _, voices := range []bool{false, true} {
+		got = []string{"unset"}
+		h := testHandler(t, upstream.URL, "secret", 0)
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+		if voices {
+			req = httptest.NewRequest("GET", "/v1/audio/voices?model=m", nil)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer secret")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("voices=%v status=%d body=%s", voices, rr.Code, rr.Body.String())
+		}
+		if len(got) != 0 {
+			t.Fatalf("voices=%v: backend received Authorization %q", voices, got)
+		}
+	}
+}
+
+func TestDownstreamsRequiresTokenWhenConfigured(t *testing.T) {
+	h := testHandler(t, "http://example.local:8000", "secret", 0)
+	for _, tc := range []struct {
+		path, auth string
+		status     int
+	}{
+		{path: "/health", status: http.StatusOK},
+		{path: "/health/downstreams", status: http.StatusUnauthorized},
+		{path: "/health/downstreams", auth: "Bearer wrong", status: http.StatusUnauthorized},
+		{path: "/health/downstreams", auth: "Bearer secret", status: http.StatusOK},
+	} {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		if tc.auth != "" {
+			req.Header.Set("Authorization", tc.auth)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != tc.status {
+			t.Fatalf("%s auth=%q: status=%d want=%d", tc.path, tc.auth, rr.Code, tc.status)
+		}
+		if rr.Code == http.StatusUnauthorized && strings.Contains(rr.Body.String(), "container-m") {
+			t.Fatalf("unauthorized response leaks routes: %s", rr.Body.String())
+		}
+	}
+	// Without a token Tambo is an open proxy by design, and downstreams stays open too.
+	open := testHandler(t, "http://example.local:8000", "", 0)
+	rr := httptest.NewRecorder()
+	open.ServeHTTP(rr, httptest.NewRequest("GET", "/health/downstreams", nil))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "container-m") {
+		t.Fatalf("open downstreams: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestModelsEndpointReturnsDiscoveredModels(t *testing.T) {
 	h := testHandler(t, "http://example.local:8000", "", 0)
 	rr := httptest.NewRecorder()
@@ -537,8 +597,12 @@ func TestUpstreamUnavailableReturnsOpenAIErrorWithRouteInfo(t *testing.T) {
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
 	req.Header.Set("Content-Type", "application/json")
 	h.ServeHTTP(rr, req)
-	if rr.Code != http.StatusBadGateway || !strings.Contains(rr.Body.String(), "upstream_unavailable") || !strings.Contains(rr.Body.String(), "container-m") {
+	if rr.Code != http.StatusBadGateway || !strings.Contains(rr.Body.String(), "upstream_unavailable") || !strings.Contains(rr.Body.String(), `"model":"m"`) {
 		t.Fatalf("unexpected response: %d %s", rr.Code, rr.Body.String())
+	}
+	// Container names and backend addresses stay in the server log.
+	if strings.Contains(rr.Body.String(), "container-m") || strings.Contains(rr.Body.String(), addr) {
+		t.Fatalf("response leaks route internals: %s", rr.Body.String())
 	}
 }
 

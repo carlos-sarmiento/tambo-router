@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -25,6 +27,10 @@ type Config struct {
 	RequestLogSensitiveHeaders bool
 	RequestLogMaxBodyBytes     int
 	MaxRequestBodyBytes        int
+	// TrustedProxies (TAMBO_TRUSTED_PROXIES) are the peers whose
+	// X-Forwarded-For chain Tambo extends. Empty means Tambo is the edge
+	// and replaces client-supplied forwarding headers.
+	TrustedProxies []netip.Prefix
 }
 
 func FromEnv() (Config, error) {
@@ -61,6 +67,9 @@ func FromEnv() (Config, error) {
 	}
 	// Empty means unknown capacity: counting continues but no slot usage is reported.
 	if cfg.Parallel, err = getInt("TAMBO_PARALLEL", 0, 1, 4096); err != nil {
+		return Config{}, err
+	}
+	if cfg.TrustedProxies, err = getPrefixes("TAMBO_TRUSTED_PROXIES"); err != nil {
 		return Config{}, err
 	}
 	backoffMS, err := getInt("TAMBO_RETRY_BACKOFF_MS", int(cfg.RetryBackoff/time.Millisecond), 0, 60_000)
@@ -104,6 +113,34 @@ func getInt(key string, fallback, min, max int) (int, error) {
 		return 0, fmt.Errorf("%s must be between %d and %d", key, min, max)
 	}
 	return parsed, nil
+}
+
+// getPrefixes parses a comma-separated list of CIDR prefixes or single IP
+// addresses. Any invalid entry is an error so a typo cannot silently
+// change who is trusted.
+func getPrefixes(key string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, entry := range strings.Split(os.Getenv(key), ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			prefix, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, fmt.Errorf("%s: invalid CIDR %q: %w", key, entry, err)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("%s: invalid IP address %q: %w", key, entry, err)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
 }
 
 func getBool(key string, fallback bool) (bool, error) {

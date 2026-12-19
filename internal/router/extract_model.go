@@ -1,7 +1,6 @@
 package router
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,9 +32,7 @@ func extractJSONModel(r *http.Request) (string, func(), error) {
 		return "", func() {}, err
 	}
 	_ = r.Body.Close()
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
-	r.ContentLength = int64(len(body))
+	setReplayableJSONBody(r, body)
 
 	var envelope struct {
 		Model string `json:"model"`
